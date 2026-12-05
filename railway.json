@@ -6,7 +6,7 @@
   },
   "deploy": {
     "preDeployCommand": ["npm run db:deploy -w server"],
-    "startCommand": "npm start -w server",
+    "startCommand": "npm run db:deploy -w server && npm start -w server",
     "healthcheckPath": "/api/health"
   }
 }
