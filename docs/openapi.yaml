@@ -336,6 +336,300 @@ paths:
                   message: { type: string }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/features/public:
+    get:
+      tags: [Menu]
+      summary: Read customer feature availability and public configuration
+      responses:
+        "200": { description: Feature flags and public configuration }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+  /api/v1/features/settings:
+    get:
+      tags: [Administration]
+      summary: List feature settings (ADMIN)
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: Feature settings and configuration }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/features/settings/{key}:
+    parameters:
+      - in: path
+        name: key
+        required: true
+        schema: { type: string, enum: [product_variants, meal_customization, loyalty_points, favorites, reorder, customer_reviews, order_tracking] }
+    patch:
+      tags: [Administration]
+      summary: Update a feature flag or its rules (ADMIN)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              properties:
+                enabled: { type: boolean }
+                config: { type: object, additionalProperties: true }
+                titleEn: { type: string }
+                titleAr: { type: string }
+                descriptionEn: { type: string }
+                descriptionAr: { type: string }
+      responses:
+        "200": { description: Updated feature setting }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/options/groups/all:
+    get:
+      tags: [Administration]
+      summary: List product option groups, products, and categories (ADMIN)
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: Configurable product choice groups and assignment choices }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/options/groups:
+    post:
+      tags: [Administration]
+      summary: Create a variant or meal customization group (ADMIN)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [kind, nameEn, nameAr, scope, options], additionalProperties: true }
+      responses:
+        "201": { description: Option group and choices created }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/options/groups/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    put:
+      tags: [Administration]
+      summary: Replace an option group and its choices (ADMIN)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [kind, nameEn, nameAr, scope, options], additionalProperties: true }
+      responses:
+        "200": { description: Updated option group }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { description: Option group not found }
+    delete:
+      tags: [Administration]
+      summary: Delete an option group while preserving historical order snapshots (ADMIN)
+      security: [{ bearerAuth: [] }]
+      responses:
+        "204": { description: Option group deleted }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/favorites:
+    get:
+      tags: [Orders]
+      summary: List the authenticated customer's favorite products
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: Favorite products }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { description: Favorites are disabled }
+  /api/v1/favorites/{productId}:
+    parameters:
+      - in: path
+        name: productId
+        required: true
+        schema: { type: string, format: uuid }
+    put:
+      tags: [Orders]
+      summary: Favorite a product (CUSTOMER)
+      security: [{ bearerAuth: [] }]
+      responses:
+        "204": { description: Favorite saved }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    delete:
+      tags: [Orders]
+      summary: Remove a product from favorites (CUSTOMER)
+      security: [{ bearerAuth: [] }]
+      responses:
+        "204": { description: Favorite removed }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/loyalty/balance:
+    get:
+      tags: [Orders]
+      summary: Read the customer's available points and recent ledger entries
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: Loyalty point balance and transactions }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { description: Loyalty points are disabled }
+  /api/v1/reviews/products/{productId}:
+    parameters:
+      - in: path
+        name: productId
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Menu]
+      summary: List published reviews for a product
+      responses:
+        "200": { description: Published customer reviews }
+        "400": { $ref: "#/components/responses/BadRequest" }
+  /api/v1/reviews/mine:
+    get:
+      tags: [Orders]
+      summary: List the authenticated customer's reviews
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: Customer reviews and moderation states }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/reviews:
+    post:
+      tags: [Orders]
+      summary: Review a product from an eligible order (CUSTOMER)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [orderId, productId]
+              properties:
+                orderId: { type: string, format: uuid }
+                productId: { type: string, format: uuid }
+                rating: { type: integer, minimum: 1, maximum: 5 }
+                comment: { type: string, maxLength: 2000 }
+      responses:
+        "201": { description: Review saved for moderation or publication }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { description: Review is not eligible or reviews are disabled }
+  /api/v1/reviews/all:
+    get:
+      tags: [Administration]
+      summary: List reviews for moderation (ADMIN)
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: Reviews with customer, product, and order references }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/reviews/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    put:
+      tags: [Orders]
+      summary: Edit an owned review when customer editing is enabled
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              properties:
+                rating: { type: integer, minimum: 1, maximum: 5 }
+                comment: { type: string, maxLength: 2000 }
+      responses:
+        "200": { description: Updated review; may return to moderation }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { description: Review not found or not owned by the customer }
+        "409": { description: Customer editing is disabled }
+    delete:
+      tags: [Orders]
+      summary: Delete an owned review when customer deletion is enabled
+      security: [{ bearerAuth: [] }]
+      responses:
+        "204": { description: Review deleted }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { description: Review not found or not owned by the customer }
+        "409": { description: Customer deletion is disabled }
+    patch:
+      tags: [Administration]
+      summary: Moderate or respond to a review (ADMIN)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              properties:
+                status: { type: string, enum: [PUBLISHED, REJECTED, HIDDEN] }
+                adminResponse: { type: string, nullable: true, maxLength: 2000 }
+      responses:
+        "200": { description: Review updated }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { description: Review not found }
+  /api/v1/orders/quote:
+    post:
+      tags: [Orders]
+      summary: Calculate a server-priced order quote
+      description: Product option and add-on prices are read from the database. Loyalty points require a customer bearer token.
+      security:
+        - bearerAuth: []
+        - {}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items, deliveryZoneId]
+              properties:
+                items: { type: array, minItems: 1, items: { type: object, required: [productId, quantity], additionalProperties: true } }
+                deliveryZoneId: { type: string, format: uuid }
+                couponCode: { type: string }
+                loyaltyPoints: { type: integer, minimum: 0 }
+      responses:
+        "200": { description: Trusted subtotal, discount, delivery fee, and total }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "409": { description: Product, option, coupon, or loyalty selection is unavailable }
+  /api/v1/orders/{id}/reorder:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      tags: [Orders]
+      summary: Return eligible previous order lines for the customer's basket
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: Reorderable product and option identifiers }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { description: Eligible order not found }
+        "409": { description: Reordering or a previous selection is unavailable }
+  /api/v1/orders/{id}/tracking:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [Orders]
+      summary: Read the customer's order status history
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: Current status, history timestamps, and tracking labels }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { description: Order not found }
+        "409": { description: Order tracking is disabled }
   /api/v1/orders:
     get:
       tags: [Orders]

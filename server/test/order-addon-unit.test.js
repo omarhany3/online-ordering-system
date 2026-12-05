@@ -18,7 +18,7 @@ const zone={
  feeBelowThreshold:new Prisma.Decimal("25.00"),feeAtOrAboveThreshold:new Prisma.Decimal("0.00"),
 };
 
-function mockTransaction(t,{selectedAddons=addons,stock=product.stock,addonFeatureEnabled=true}={}){
+function mockTransaction(t,{selectedAddons=addons,stock=product.stock,addonFeatureEnabled=true,selectedOptionGroups=[],enabledFeatures={}}={}){
  const currentProduct={...product,stock};
  const captured={};
  const tx={
@@ -26,6 +26,8 @@ function mockTransaction(t,{selectedAddons=addons,stock=product.stock,addonFeatu
   addon:{findMany:async({where})=>selectedAddons.filter(addon=>where.id.in.includes(addon.id))},
   addonSettings:{findUnique:async()=>({enabled:addonFeatureEnabled})},
   productAddon:{findMany:async()=>[]},
+  featureSetting:{findUnique:async({where})=>enabledFeatures[where.key]||null},
+  productOptionGroup:{findMany:async()=>selectedOptionGroups},
   orderItem:{
    groupBy:async()=>[],
    aggregate:async()=>({_sum:{quantity:0}}),
@@ -42,6 +44,7 @@ function mockTransaction(t,{selectedAddons=addons,stock=product.stock,addonFeatu
     return {id:"order-id",orderNumber:data.orderNumber};
    },
   },
+  orderStatusHistory:{create:async()=>({})},
   notification:{create:async()=>({})},
   $queryRaw:async()=>[currentProduct],
  };
@@ -120,5 +123,43 @@ test("stock validation sums quantities for multiple add-on combinations",async t
    deliveryZoneId:zoneId,
   }),
   error=>error.status===409&&error.message==="Insufficient stock. Review your basket and try again.",
+ );
+});
+
+test("variant prices come from active database options and are snapshotted at checkout",async t=>{
+ const optionId="cff6f2e3-c55d-4952-92b4-9f1fb1238daf";
+ const group={
+  id:"8d4a9aad-b91c-4803-b5a3-4f5c6706635c",kind:"VARIANT",nameEn:"Size",nameAr:"الحجم",
+  scope:"ALL_PRODUCTS",required:true,minSelections:1,maxSelections:1,selectionType:"SINGLE",
+  productAssignments:[],categoryAssignments:[],
+  options:[{id:optionId,nameEn:"Large",nameAr:"كبير",price:new Prisma.Decimal("50.00"),active:true}],
+ };
+ const captured=mockTransaction(t,{
+  selectedOptionGroups:[group],
+  enabledFeatures:{product_variants:{key:"product_variants",enabled:true,config:{}}},
+ });
+ const result=await checkout("customer-id",{
+  items:[{productId,quantity:1,optionIds:[optionId]}],
+  deliveryZoneId:zoneId,address:{street:"10 Test Street",city:"Test area"},
+  paymentMethod:"CASH",phoneNumber:"+201000000000",
+ });
+ assert.equal(captured.orderData.subtotal.toFixed(2),"150.15");
+ assert.deepEqual(captured.orderData.items.create[0].optionSnapshots.create.map(option=>[
+  option.groupNameEn,option.optionNameEn,option.price.toFixed(2),
+ ]),[["Size","Large","50.00"]]);
+ assert.equal(result.order.id,"order-id");
+});
+
+test("required option groups reject missing selections",async t=>{
+ const group={
+  id:"8d4a9aad-b91c-4803-b5a3-4f5c6706635c",kind:"VARIANT",nameEn:"Size",nameAr:"الحجم",
+  scope:"ALL_PRODUCTS",required:true,minSelections:1,maxSelections:1,selectionType:"SINGLE",
+  productAssignments:[],categoryAssignments:[],
+  options:[{id:"cff6f2e3-c55d-4952-92b4-9f1fb1238daf",nameEn:"Large",nameAr:"كبير",price:new Prisma.Decimal("50.00"),active:true}],
+ };
+ mockTransaction(t,{selectedOptionGroups:[group],enabledFeatures:{product_variants:{key:"product_variants",enabled:true,config:{}}}});
+ await assert.rejects(
+  quote({items:[{productId,quantity:1}],deliveryZoneId:zoneId}),
+  error=>error.status===400&&error.message.includes("Select between"),
  );
 });

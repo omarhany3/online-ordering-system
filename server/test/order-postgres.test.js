@@ -30,13 +30,15 @@ if (!url) {
   const contactMessages = [];
   const webhookTransactions = [];
   const users = [];
-  let originalAddonSettings;
+  const extraCategories = [];
+  let originalAddonSettings, originalLoyaltySetting;
   let category, zone;
   let alice, bob, admin;
   const api = request(app);
 
   before(async () => {
     originalAddonSettings = await db.addonSettings.findUnique({where:{id:"global"}});
+    originalLoyaltySetting = await db.featureSetting.findUnique({where:{key:"loyalty_points"}});
     await db.addonSettings.deleteMany({where:{id:"global"}});
     for (const role of ["CUSTOMER", "CUSTOMER", "ADMIN"]) {
       users.push(await db.user.create({data:{
@@ -59,10 +61,18 @@ if (!url) {
         await db.order.deleteMany({where:{userId}});
         await db.user.deleteMany({where:{id:userId}});
       }
+      if(originalLoyaltySetting){
+        await db.featureSetting.update({where:{key:"loyalty_points"},data:{
+          enabled:originalLoyaltySetting.enabled,config:originalLoyaltySetting.config,
+        }});
+      }else{
+        await db.featureSetting.deleteMany({where:{key:"loyalty_points"}});
+      }
       if (addons.length) await db.addon.deleteMany({where:{id:{in:addons}}});
       if (coupons.length) await db.coupon.deleteMany({where:{id:{in:coupons}}});
       if (extraZones.length) await db.deliveryZone.deleteMany({where:{id:{in:extraZones}}});
       if (products.length) await db.product.deleteMany({where:{id:{in:products}}});
+      if (extraCategories.length) await db.category.deleteMany({where:{id:{in:extraCategories}}});
       if (category) await db.category.delete({where:{id:category.id}});
       if (zone) await db.deliveryZone.delete({where:{id:zone.id}});
       if (originalAddonSettings) {
@@ -79,8 +89,8 @@ if (!url) {
     }
   });
 
-  async function product(stock, id = randomUUID(), available = true, inventoryMode = "TRACK_STOCK", price = "100.15", name = "Test dish") {
-    const value = await db.product.create({data:{id, name, price, stock, available, inventoryMode, categoryId:category.id}});
+  async function product(stock, id = randomUUID(), available = true, inventoryMode = "TRACK_STOCK", price = "100.15", name = "Test dish", categoryId = category.id) {
+    const value = await db.product.create({data:{id, name, price, stock, available, inventoryMode, categoryId}});
     products.push(id);
     return value;
   }
@@ -88,9 +98,9 @@ if (!url) {
   const line = (p, quantity = 1) => ({productId:p.id, quantity});
   const buy = (user, items, extra = {}) => api.post("/api/v1/orders")
     .set("Authorization", `Bearer ${sign(user)}`)
-    .send({items, deliveryZoneId:zone.id, address:{street:"10 Test Street", city:zone.name}, paymentMethod:"CASH", ...extra});
-  const createCardOrder = async p => {
-    const response=await buy(alice,[line(p)],{paymentMethod:"CARD",phoneNumber:"+201000000000"});
+    .send({items, deliveryZoneId:zone.id, address:{street:"10 Test Street", city:zone.name}, paymentMethod:"CASH", phoneNumber:"+201000000000", ...extra});
+  const createCardOrder = async (p,extra={}) => {
+    const response=await buy(alice,[line(p)],{paymentMethod:"CARD",phoneNumber:"+201000000000",...extra});
     assert.equal(response.status,201,JSON.stringify(response.body));
     const order=response.body.order;
     const paymobOrderId=`paymob-${order.orderNumber}`;
@@ -108,7 +118,7 @@ if (!url) {
     is_3d_secure:true,
     is_auth:false,
     is_capture:false,
-    is_refunded:false,
+    is_refunded:options.isRefunded??false,
     is_standalone_payment:true,
     is_voided:false,
     order:{id:order.paymobOrderId,merchant_order_id:order.orderNumber},
@@ -142,7 +152,7 @@ if (!url) {
   const setAddonFeatureEnabled = enabled => api.patch("/api/v1/addons/settings")
     .set("Authorization", `Bearer ${sign(admin)}`).send({enabled});
   async function createCoupon({code=`TEST${randomUUID().replaceAll("-","").slice(0,12)}`,discountType="PERCENTAGE",discountValue=10,expiresAt=new Date(Date.now()+86400000),maxUses=null,active=true}={}) {
-    const coupon=await db.coupon.create({data:{code,discountType,discountValue,expiresAt,maxUses,active}});
+    const coupon=await db.coupon.create({data:{code:code.toUpperCase(),discountType,discountValue,expiresAt,maxUses,active}});
     coupons.push(coupon.id);
     return coupon;
   }
@@ -205,16 +215,18 @@ if (!url) {
   });
 
   test("public product listing sorts by price and non-cancelled order quantities", async () => {
-    const cheapest = await product(100, randomUUID(), true, "TRACK_STOCK", "20.00", "Cheapest dish");
-    const middle = await product(100, randomUUID(), true, "TRACK_STOCK", "30.00", "Middle dish");
-    const popular = await product(100, randomUUID(), true, "TRACK_STOCK", "40.00", "Popular dish");
+    const listingCategory = await db.category.create({data:{name:`Listing ${run}`,slug:`listing-${run}`}});
+    extraCategories.push(listingCategory.id);
+    const cheapest = await product(100, randomUUID(), true, "TRACK_STOCK", "20.00", "Cheapest dish", listingCategory.id);
+    const middle = await product(100, randomUUID(), true, "TRACK_STOCK", "30.00", "Middle dish", listingCategory.id);
+    const popular = await product(100, randomUUID(), true, "TRACK_STOCK", "40.00", "Popular dish", listingCategory.id);
     assert.equal((await buy(alice, [line(popular, 4)], {phoneNumber:"+201000000000"})).status, 201);
     assert.equal((await buy(bob, [line(middle, 2)], {phoneNumber:"+201000000001"})).status, 201);
     const cancelled = await buy(alice, [line(cheapest, 8)], {phoneNumber:"+201000000000"});
     assert.equal(cancelled.status, 201, JSON.stringify(cancelled.body));
     await db.order.update({where:{id:cancelled.body.order.id},data:{status:"CANCELLED"}});
 
-    const listing = sortBy => api.get("/api/v1/products").query({categoryId:category.id,limit:50,sortBy});
+    const listing = sortBy => api.get("/api/v1/products").query({categoryId:listingCategory.id,limit:50,sortBy});
     const cheapestFirst = await listing("price_asc");
     assert.equal(cheapestFirst.status, 200);
     assert.deepEqual(cheapestFirst.body.items.slice(0, 3).map(item => item.id), [cheapest.id, middle.id, popular.id]);
@@ -459,7 +471,9 @@ if (!url) {
 
   test("checkout ignores client prices and computes free delivery from the stored price", async () => {
     const p = await product(5);
-    const response = await buy(alice, [{...line(p, 5), unitPrice:0, lineTotal:0}], {total:0, deliveryFee:99});
+    const rejected = await buy(alice, [{...line(p, 5), unitPrice:0, lineTotal:0}], {total:0, deliveryFee:99});
+    assert.equal(rejected.status, 400);
+    const response = await buy(alice, [line(p, 5)]);
     assert.equal(response.status, 201);
     assert.equal(Number(response.body.order.deliveryFee), 0);
     assert.equal(Number(response.body.order.total), 500.75);
@@ -675,5 +689,46 @@ if (!url) {
     assert.equal(newRecord.userId, alice.id);
     assert.equal(newRecord.revokedAt, null);
     assert.equal((await sendRefresh()).status, 401);
+  });
+
+  test("a delivered Paymob refund reverses redeemed and earned points exactly once", async()=>{
+    const updated=await api.patch("/api/v1/features/settings/loyalty_points")
+      .set("Authorization",`Bearer ${sign(admin)}`)
+      .send({enabled:true,config:{
+        spendAmount:10,pointsPerSpend:1,minimumOrderAmount:0,minimumRedeemPoints:100,
+        valuePerPoint:0.1,maximumRedeemPointsPerOrder:1000,combineWithCoupons:false,
+        eligibleStatuses:["DELIVERED"],
+      }});
+    assert.equal(updated.status,200,JSON.stringify(updated.body));
+    await db.loyaltyTransaction.create({data:{
+      userId:alice.id,kind:"ADJUSTMENT",points:100,reason:"Refund integration test seed",
+    }});
+
+    const p=await product(4,randomUUID(),true,"TRACK_STOCK","100.15");
+    const order=await createCardOrder(p,{loyaltyPoints:100});
+    const paidEvent=paymobEvent(order);
+    const paid=await sendPaymobEvent(paidEvent);
+    assert.equal(paid.status,200);
+    assert.equal(paid.body.status,"paid");
+    for(const status of ["PREPARING","READY","DELIVERED"]){
+      assert.equal((await change(admin,order.id,status)).status,200);
+    }
+    assert.equal((await db.payment.findUniqueOrThrow({where:{orderId:order.id}})).status,"PAID");
+    assert.equal((await api.get("/api/v1/loyalty/balance").set("Authorization",`Bearer ${sign(alice)}`)).body.points,10);
+
+    const refundEvent=paymobEvent(order,{transactionId:paidEvent.id,isRefunded:true});
+    const refunded=await sendPaymobEvent(refundEvent);
+    assert.equal(refunded.status,200,JSON.stringify(refunded.body));
+    assert.equal(refunded.body.status,"refunded");
+    assert.equal((await db.payment.findUniqueOrThrow({where:{orderId:order.id}})).status,"REFUNDED");
+    assert.equal((await db.order.findUniqueOrThrow({where:{id:order.id}})).status,"DELIVERED");
+    assert.equal((await api.get("/api/v1/loyalty/balance").set("Authorization",`Bearer ${sign(alice)}`)).body.points,100);
+
+    const duplicate=await sendPaymobEvent(refundEvent);
+    const secondRefundEvent=await sendPaymobEvent({...refundEvent,id:`refund-${randomUUID()}`});
+    assert.equal(duplicate.body.status,"duplicate");
+    assert.equal(secondRefundEvent.body.status,"duplicate");
+    assert.equal(await db.loyaltyTransaction.count({where:{orderId:order.id}}),4);
+    assert.equal(await db.paymobWebhookEvent.count({where:{transactionId:paidEvent.id,state:"REFUNDED"}}),1);
   });
 }

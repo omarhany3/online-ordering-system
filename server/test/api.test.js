@@ -60,6 +60,87 @@ test("add-on management requires administrator authorization",async()=>{
   assert.equal((await request(app).delete("/api/v1/addons/8f12450c-b269-4a2c-b44a-968caa1a22d1").set("Authorization",bearer(role))).status,403);
  }
 });
+test("advanced feature management and customer tools enforce their roles",async()=>{
+ const groupId="8f12450c-b269-4a2c-b44a-968caa1a22d1";
+ const protectedRoutes=[
+  ["get","/api/v1/features/settings"],
+  ["get","/api/v1/options/groups/all"],
+  ["get","/api/v1/reviews/all"],
+  ["get","/api/v1/favorites"],
+  ["get","/api/v1/loyalty/balance"],
+  ["get",`/api/v1/orders/${groupId}/tracking`],
+  ["post",`/api/v1/orders/${groupId}/reorder`],
+  ["post","/api/v1/reviews"],
+  ["put",`/api/v1/reviews/${groupId}`],
+  ["delete",`/api/v1/reviews/${groupId}`],
+ ];
+ for(const[method,path]of protectedRoutes)assert.equal((await request(app)[method](path)).status,401,`${method.toUpperCase()} ${path}`);
+ assert.equal((await request(app).get("/api/v1/features/settings").set("Authorization",bearer("CUSTOMER"))).status,403);
+ assert.equal((await request(app).get("/api/v1/options/groups/all").set("Authorization",bearer("STAFF"))).status,403);
+ assert.equal((await request(app).post("/api/v1/options/groups").set("Authorization",bearer("CUSTOMER")).send({})).status,403);
+ assert.equal((await request(app).get("/api/v1/reviews/all").set("Authorization",bearer("STAFF"))).status,403);
+});
+test("customers can edit and delete only their own reviews when review settings allow it",async()=>{
+ const id="8f12450c-b269-4a2c-b44a-968caa1a22d1";
+ const originals={
+  setting:db.featureSetting.findUnique,
+  find:db.productReview.findFirst,
+  update:db.productReview.update,
+  deleteMany:db.productReview.deleteMany,
+ };
+ const saved=[],lookupFilters=[];
+ const review={id,userId:"test-customer",rating:4,comment:"Good",status:"PUBLISHED",adminResponse:"Thanks"};
+ db.featureSetting.findUnique=async()=>({enabled:true,config:{allowEdit:true,allowDelete:true,allowRatings:true,allowComments:true,minimumCommentLength:0,maximumCommentLength:2000,requireApproval:true}});
+ db.productReview.findFirst=async({where})=>{lookupFilters.push(where);return where.userId===review.userId?review:null};
+ db.productReview.update=async({where,data})=>{saved.push({where,data});return{...review,...data}};
+ db.productReview.deleteMany=async({where})=>({count:where.userId===review.userId?1:0});
+ try{
+  const edited=await request(app).put(`/api/v1/reviews/${id}`)
+   .set("Authorization",bearer("CUSTOMER")).send({rating:5,comment:"Excellent"});
+  assert.equal(edited.status,200,JSON.stringify(edited.body));
+  assert.equal(edited.body.review.status,"PENDING");
+  assert.equal(edited.body.review.adminResponse,null);
+  assert.deepEqual(lookupFilters[0],{id,userId:"test-customer"});
+  assert.equal(saved[0].data.status,"PENDING");
+  assert.equal(saved[0].data.adminResponse,null);
+  const notOwned=await request(app).put(`/api/v1/reviews/${id}`)
+   .set("Authorization",`Bearer ${sign({id:"someone-else",role:"CUSTOMER"})}`).send({rating:5});
+  assert.equal(notOwned.status,404);
+  assert.equal((await request(app).delete(`/api/v1/reviews/${id}`).set("Authorization",bearer("CUSTOMER"))).status,204);
+  assert.equal((await request(app).delete(`/api/v1/reviews/${id}`).set("Authorization",`Bearer ${sign({id:"someone-else",role:"CUSTOMER"})}`)).status,404);
+ }finally{
+  db.featureSetting.findUnique=originals.setting;
+  db.productReview.findFirst=originals.find;
+  db.productReview.update=originals.update;
+  db.productReview.deleteMany=originals.deleteMany;
+ }
+});
+test("rating-only reviews ignore comment-length settings when comments are disabled",async()=>{
+ const originals={setting:db.featureSetting.findUnique,order:db.order.findFirst,create:db.productReview.create};
+ let created;
+ db.featureSetting.findUnique=async()=>({enabled:true,config:{
+  requireApproval:true,allowRatings:true,allowComments:false,allowEdit:false,allowDelete:false,
+  minimumCommentLength:20,maximumCommentLength:2000,eligibleStatuses:["DELIVERED"],
+ }});
+ db.order.findFirst=async()=>({id:"order"});
+ db.productReview.create=async({data})=>{created=data;return{id:"review",...data}};
+ try{
+  const response=await request(app).post("/api/v1/reviews").set("Authorization",bearer("CUSTOMER"))
+   .send({orderId:"8f12450c-b269-4a2c-b44a-968caa1a22d1",productId:"8f12450c-b269-4a2c-b44a-968caa1a22d1",rating:5});
+  assert.equal(response.status,201,JSON.stringify(response.body));
+  assert.equal(created.comment,null);
+  assert.equal(created.status,"PENDING");
+ }finally{
+  db.featureSetting.findUnique=originals.setting;
+  db.order.findFirst=originals.order;
+  db.productReview.create=originals.create;
+ }
+});
+test("feature settings reject unsupported keys and malformed configuration",async()=>{
+ const response=await request(app).patch("/api/v1/features/settings/not-a-feature")
+  .set("Authorization",bearer("ADMIN")).send({enabled:true});
+ assert.equal(response.status,400);
+});
 test("administrator can persist the global add-on availability setting",async()=>{
  const original=db.addonSettings.upsert;
  const saved=[];
@@ -182,7 +263,7 @@ test("product listing validates pagination and category filters",async()=>{
 test("most-ordered product listing uses aggregate order ranking and preserves its order",async()=>{
  const popular={id:"popular",name:"Popular dish",description:null,price:"40.00",imageUrl:null,available:true,stock:0,inventoryMode:"ALWAYS_AVAILABLE",category:null,createdAt:new Date()};
  const recent={...popular,id:"recent",name:"Recently added"};
- const original={query:db.$queryRaw,findMany:db.product.findMany,count:db.product.count};
+ const original={query:db.$queryRaw,findMany:db.product.findMany,count:db.product.count,featureSettings:db.featureSetting.findMany,optionGroups:db.productOptionGroup.findMany};
  let queryCount=0;
  db.$queryRaw=async parts=>{
   queryCount++;
@@ -193,6 +274,8 @@ test("most-ordered product listing uses aggregate order ranking and preserves it
  };
  db.product.findMany=async()=>[recent,popular];
  db.product.count=async()=>2;
+ db.featureSetting.findMany=async()=>[];
+ db.productOptionGroup.findMany=async()=>[];
  try{
   const response=await request(app).get("/api/v1/products?sortBy=most_ordered");
   assert.equal(response.status,200,JSON.stringify(response.body));
@@ -202,6 +285,8 @@ test("most-ordered product listing uses aggregate order ranking and preserves it
   db.$queryRaw=original.query;
   db.product.findMany=original.findMany;
   db.product.count=original.count;
+  db.featureSetting.findMany=original.featureSettings;
+  db.productOptionGroup.findMany=original.optionGroups;
  }
 });
 test("staff order listing validates status filters before database access",async()=>assert.equal((await request(app).get("/api/v1/orders?status=UNKNOWN").set("Authorization",bearer("STAFF"))).status,400));
@@ -216,6 +301,9 @@ test("order items reject client-supplied prices and duplicate add-on selections 
  assert.equal((await quote([{productId,quantity:1,price:0,addonIds:[]}])).status,400);
  assert.equal((await quote([{productId,quantity:1,addonIds:["not-a-uuid"]}])).status,400);
  assert.equal((await quote([{productId,quantity:1,addonIds:[addonIds[0],addonIds[0]]}])).status,400);
+ const optionId="cff6f2e3-c55d-4952-92b4-9f1fb1238daf";
+ assert.equal((await quote([{productId,quantity:1,optionIds:[optionId],optionPrice:0}])).status,400);
+ assert.equal((await quote([{productId,quantity:1,optionIds:[optionId,optionId]}])).status,400);
  assert.equal((await quote([
   {productId,quantity:1,addonIds},
   {productId,quantity:1,addonIds:[...addonIds].reverse()},

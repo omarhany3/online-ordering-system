@@ -1,8 +1,9 @@
 require("dotenv").config();
 const express=require("express"),cors=require("cors"),helmet=require("helmet"),rateLimit=require("express-rate-limit"),bcrypt=require("bcryptjs"),{z}=require("zod"),{Prisma}=require("@prisma/client");
-const db=require("./db"),{sign,refresh,hash,auth,roles}=require("./auth");
+const db=require("./db"),{sign,refresh,hash,auth,optionalAuth,roles}=require("./auth");
 const {quote, checkout, createPaymobIntention, processPaymobWebhook, changeOrderStatus, OrderError} = require("./order-service");
 const {PaymobError,getPaymobConfig,verifyTransactionHmac} = require("./paymob");
+const advancedFeatures=require("./advanced-features");
 const app=express();
 if(process.env.TRUST_PROXY_HOPS!==undefined){
  const trustProxyHops=Number(process.env.TRUST_PROXY_HOPS);
@@ -205,7 +206,28 @@ app.get("/api/v1/products",wrap(async(req,res)=>{
   itemsPromise,
   db.product.count({where}),
  ]);
- res.json({items:await addAvailableStock(items),pagination:{page,limit,total,pages:Math.ceil(total/limit)}});
+ const featureSettings=await db.featureSetting.findMany({
+  where:{key:{in:["product_variants","meal_customization"]},enabled:true},
+  select:{key:true},
+ });
+ const enabledKinds=featureSettings.map(feature=>feature.key==="product_variants"?"VARIANT":"CUSTOMIZATION");
+ const optionGroups=items.length&&enabledKinds.length?await db.productOptionGroup.findMany({
+  where:{active:true,kind:{in:enabledKinds},options:{some:{active:true}},OR:[
+   {scope:"ALL_PRODUCTS"},
+   {scope:"SELECTED_PRODUCTS",productAssignments:{some:{productId:{in:items.map(item=>item.id)}}}},
+   {scope:"SELECTED_CATEGORIES",categoryAssignments:{some:{categoryId:{in:[...new Set(items.map(item=>item.categoryId))]}}}},
+  ]},
+  include:{
+   productAssignments:{where:{productId:{in:items.map(item=>item.id)}},select:{productId:true}},
+   categoryAssignments:{select:{categoryId:true}},
+  },
+ }):[];
+ const hasOptions=product=>optionGroups.some(group=>
+  group.scope==="ALL_PRODUCTS"||
+  (group.scope==="SELECTED_PRODUCTS"&&group.productAssignments.some(assignment=>assignment.productId===product.id))||
+  (group.scope==="SELECTED_CATEGORIES"&&group.categoryAssignments.some(assignment=>assignment.categoryId===product.categoryId))
+ );
+ res.json({items:await addAvailableStock(items.map(item=>({...item,hasConfigurableOptions:hasOptions(item)}))),pagination:{page,limit,total,pages:Math.ceil(total/limit)}});
 }));
 app.get("/api/v1/products/all",auth,roles("ADMIN","STAFF"),wrap(async(req,res)=>{
  const products=await db.product.findMany({include:{category:true}});
@@ -222,7 +244,25 @@ app.get("/api/v1/products/:id",wrap(async(req,res)=>{
   orderBy:[{name:"asc"},{id:"asc"}],
   select:{id:true,name:true,description:true,price:true,imageUrl:true},
  }):[];
- res.json({product:{...productWithStock,addons}});
+ const features=await db.featureSetting.findMany({
+  where:{key:{in:["product_variants","meal_customization"]}},
+  select:{key:true,enabled:true,config:true},
+ });
+ const enabledKinds=features.filter(feature=>feature.enabled).map(feature=>feature.key==="product_variants"?"VARIANT":"CUSTOMIZATION");
+ const optionGroups=enabledKinds.length?await db.productOptionGroup.findMany({
+  where:{active:true,kind:{in:enabledKinds},options:{some:{active:true}},OR:[
+   {scope:"ALL_PRODUCTS"},
+   {scope:"SELECTED_PRODUCTS",productAssignments:{some:{productId:id}}},
+   {scope:"SELECTED_CATEGORIES",categoryAssignments:{some:{categoryId:product.categoryId}}},
+  ]},
+  include:{options:{where:{active:true},orderBy:[{displayOrder:"asc"},{id:"asc"}]}},
+  orderBy:[{displayOrder:"asc"},{createdAt:"asc"}],
+ }):[];
+ const customizationFeature=features.find(feature=>feature.key==="meal_customization");
+ res.json({product:{...productWithStock,addons,optionGroups},features:{
+  productVariants:features.some(feature=>feature.key==="product_variants"&&feature.enabled),
+  mealCustomization:customizationFeature?.enabled?customizationFeature.config:{},
+ }});
 }));
 const productCreate=z.object({
  name:z.string().trim().min(2).max(120),
@@ -382,8 +422,9 @@ app.delete("/api/v1/addons/:id",auth,roles("ADMIN"),wrap(async(req,res)=>{
  if(!result.count)return res.status(404).json({message:"Record not found"});
  res.json({message:"Add-on deleted"});
 }));
-app.post("/api/v1/orders/quote",wrap(async(req,res)=>{
- res.json({quote:await quote(req.body)});
+app.post("/api/v1/orders/quote",optionalAuth,wrap(async(req,res)=>{
+ if(Number(req.body?.loyaltyPoints)>0&&req.user?.role!=="CUSTOMER")return res.status(403).json({message:"Customer account required"});
+ res.json({quote:await quote(req.body,req.user?.sub||null)});
 }));
 app.post("/api/v1/paymob/webhook",wrap(async(req,res)=>{
  const config=getPaymobConfig();
@@ -392,6 +433,11 @@ app.post("/api/v1/paymob/webhook",wrap(async(req,res)=>{
   return res.status(401).json({message:"Invalid Paymob webhook signature"});
  }
  const result=await processPaymobWebhook(obj);
+ if(result.status==="refunded"){
+  const room="user:"+result.userId;
+  req.app.get("io")?.to(room).emit("notification",{message:result.message});
+  req.app.get("io")?.to(room).emit("order:update",{orderId:result.orderId,status:result.orderStatus,message:result.message});
+ }
  res.status(200).json({received:true,status:result.status});
 }));
 app.post("/api/v1/orders", auth, roles("CUSTOMER"), wrap(async (req, res) => {
@@ -403,7 +449,7 @@ app.post("/api/v1/orders/:id/paymob-intention",auth,roles("CUSTOMER"),wrap(async
  const data=z.object({phoneNumber:z.string().trim().min(7).max(32)}).strict().parse(req.body);
  res.json(await createPaymobIntention(req.user.sub,req.params.id,data.phoneNumber));
 }));
-app.get("/api/v1/orders/mine",auth,roles("CUSTOMER"),wrap(async(req,res)=>res.json({orders:await db.order.findMany({where:{userId:req.user.sub},include:{items:{include:{product:true,addons:true}},payment:{select:{method:true,status:true,amount:true}},address:true,deliveryZone:true},orderBy:{createdAt:"desc"}})})));
+app.get("/api/v1/orders/mine",auth,roles("CUSTOMER"),wrap(async(req,res)=>res.json({orders:await db.order.findMany({where:{userId:req.user.sub},include:{items:{include:{product:true,addons:true,optionSnapshots:true}},payment:{select:{method:true,status:true,amount:true}},address:true,deliveryZone:true,statusHistory:{select:{status:true,createdAt:true,isBaseline:true},orderBy:{createdAt:"asc"}}},orderBy:{createdAt:"desc"}})})));
 const staffOrderQuery=z.object({
  page:z.coerce.number().int().min(1).max(1000000).default(1),
  limit:z.coerce.number().int().min(1).max(50).default(20),
@@ -413,7 +459,7 @@ app.get("/api/v1/orders",auth,roles("ADMIN","STAFF"),wrap(async(req,res)=>{
  const {page,limit,status}=staffOrderQuery.parse(req.query);
  const where=status?{status}:{};
  const [orders,total]=await Promise.all([
-  db.order.findMany({where,include:{user:{select:{name:true,email:true}},items:{include:{product:true,addons:true}},address:true,deliveryZone:true},skip:(page-1)*limit,take:limit,orderBy:{createdAt:"desc"}}),
+  db.order.findMany({where,include:{user:{select:{name:true,email:true}},items:{include:{product:true,addons:true,optionSnapshots:true}},address:true,deliveryZone:true,statusHistory:{include:{actor:{select:{name:true,role:true}}},orderBy:{createdAt:"asc"}}},skip:(page-1)*limit,take:limit,orderBy:{createdAt:"desc"}}),
   db.order.count({where}),
  ]);
  res.json({orders,pagination:{page,limit,total,pages:Math.ceil(total/limit)}});
@@ -426,6 +472,7 @@ app.patch("/api/v1/orders/:id/status", auth, roles("ADMIN", "STAFF", "CUSTOMER")
 app.get("/api/v1/notifications",auth,wrap(async(req,res)=>res.json({notifications:await db.notification.findMany({where:{userId:req.user.sub},orderBy:{createdAt:"desc"},take:50})})));
 app.patch("/api/v1/notifications/:id/read",auth,wrap(async(req,res)=>{const r=await db.notification.updateMany({where:{id:req.params.id,userId:req.user.sub},data:{read:true}});res.json({updated:r.count})}));
 app.get("/api/v1/dashboard/summary",auth,roles("ADMIN"),wrap(async(req,res)=>{const [totalOrders,customers,activeProducts,revenue,ordersByStatus,recentOrders]=await Promise.all([db.order.count(),db.user.count({where:{role:"CUSTOMER"}}),db.product.count({where:{available:true}}),db.order.aggregate({where:{status:{not:"CANCELLED"}},_sum:{total:true}}),db.order.groupBy({by:["status"],_count:{_all:true}}),db.order.findMany({take:7,orderBy:{createdAt:"desc"},include:{user:{select:{name:true}}}})]);res.json({summary:{totalOrders,customers,activeProducts,revenue:Number(revenue._sum.total||0),ordersByStatus:ordersByStatus.map(x=>({status:x.status,count:x._count._all})),recentOrders}})}));
+app.use("/api/v1",advancedFeatures);
 app.use((req,res)=>res.status(404).json({message:"Route not found"}));
 app.use((err, req, res, next) => {
   if (res.headersSent) return next(err);

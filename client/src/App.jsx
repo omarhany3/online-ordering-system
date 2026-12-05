@@ -1,6 +1,6 @@
 import{lazy,memo,Suspense,useCallback,useEffect,useLayoutEffect,useRef,useState}from"react";
 import{Link,NavLink,Routes,Route,Navigate,useLocation,useNavigate,useParams}from"react-router-dom";
-import{ArrowLeft,ArrowRight,ArrowUpRight,Check,ChevronDown,ClipboardList,Clock3,Languages,LayoutDashboard,LayoutGrid,List,LogOut,MapPin,Menu as MenuIcon,Minus,Package,Phone,Plus,Search,Send,Settings2,ShoppingBag,Trash2,Truck,UtensilsCrossed,Users,X}from"lucide-react";
+import{ArrowLeft,ArrowRight,ArrowUpRight,Check,ChevronDown,ClipboardList,Clock3,Heart,Languages,LayoutDashboard,LayoutGrid,List,LogOut,MapPin,Menu as MenuIcon,Minus,Package,Phone,Plus,Search,Send,Settings2,ShoppingBag,Star,Trash2,Truck,UtensilsCrossed,Users,X}from"lucide-react";
 import{useTranslation}from"react-i18next";
 import{io}from"socket.io-client";
 import{api,user,save,clear,formatNumber,money,token}from"./api";
@@ -13,6 +13,7 @@ const productCanBeOrdered=product=>product.inventoryMode==="ALWAYS_AVAILABLE"||N
 const loadAdminMenu=()=>import("./AdminMenu");
 const AdminMenu=lazy(loadAdminMenu);
 const AdminSettings=lazy(()=>import("./AdminSettings"));
+const AdminFeatures=lazy(()=>import("./AdminFeatures"));
 export default function App(){
  const{t,i18n}=useTranslation();
  const location=useLocation();
@@ -24,10 +25,26 @@ export default function App(){
  const cartRef=useRef(cart);
  useLayoutEffect(()=>{cartRef.current=cart},[cart]);
  const[notice,setNotice]=useState(null);
+ const[featureSettings,setFeatureSettings]=useState([]);
+ const[favoriteIds,setFavoriteIds]=useState([]);
  const[mobileNavOpen,setMobileNavOpen]=useState(false);
  const[languageOpen,setLanguageOpen]=useState(false);
  const languageRef=useRef(null);
  const nav=useNavigate();
+ useEffect(()=>{
+  let active=true;
+  api("/features/public").then(data=>{if(active)setFeatureSettings(data.features)}).catch(error=>{if(active){setFeatureSettings([]);setNotice({message:error.message})}});
+  return()=>{active=false};
+ },[]);
+ const featureEnabled=key=>featureSettings.some(feature=>feature.key===key&&feature.enabled);
+ const favoritesFeature=featureSettings.find(feature=>feature.key==="favorites"&&feature.enabled);
+ useEffect(()=>{
+  let active=true;
+  if(u?.role==="CUSTOMER"&&featureEnabled("favorites")){
+   api("/favorites").then(data=>{if(active)setFavoriteIds(data.items.map(item=>item.id))}).catch(error=>{if(active){setFavoriteIds([]);setNotice({message:error.message})}});
+  }else setFavoriteIds([]);
+  return()=>{active=false};
+ },[u,featureSettings]);
  useLayoutEffect(()=>{
   const hash=location.hash.slice(1);
   const target=hash?document.getElementById(decodeURIComponent(hash)):null;
@@ -79,16 +96,26 @@ export default function App(){
   document.addEventListener("pointerdown",closeOnOutsideClick);
   return()=>document.removeEventListener("pointerdown",closeOnOutsideClick);
  },[languageOpen]);
- useEffect(()=>{if(!token())return;const socket=io(import.meta.env.VITE_SOCKET_URL||"http://localhost:5000",{auth:{token:token()}});socket.on("notification",n=>setNotice({message:n.message}));socket.on("order:update",n=>setNotice({message:n.message}));return()=>socket.disconnect()},[u]);
- const addToCart=useCallback((product,selectedAddons=[])=>{
+ useEffect(()=>{if(!token())return;const socket=io(import.meta.env.VITE_SOCKET_URL||"http://localhost:5000",{auth:{token:token()}});socket.on("notification",n=>setNotice({message:n.message}));socket.on("order:update",n=>{setNotice({message:n.message});window.dispatchEvent(new CustomEvent("order:update",{detail:n}))});return()=>socket.disconnect()},[u]);
+ const addToCart=useCallback((product,selectedAddons=[],selectedOptions=[],customizationNotes="")=>{
   const current=cartRef.current;
   const currentQuantity=current.filter(item=>item.id===product.id).reduce((sum,item)=>sum+item.quantity,0);
   const maxQuantity=productOrderLimit(product);
   if(currentQuantity>=maxQuantity){setNotice({key:maxQuantity>=30?"cart.maxQuantity":"cart.stockLimit"});return}
-  const next=mergeCartItem(current,product,selectedAddons);
+  const next=mergeCartItem(current,product,selectedAddons,selectedOptions,customizationNotes);
   cartRef.current=next;
   setCart(next);
  },[]);
+ const toggleFavorite=useCallback(async productId=>{
+  if(u?.role!=="CUSTOMER"){nav("/login");return false}
+  const isFavorite=favoriteIds.includes(productId);
+  try{
+   await api(`/favorites/${productId}`,{method:isFavorite?"DELETE":"PUT"});
+   setFavoriteIds(ids=>isFavorite?ids.filter(id=>id!==productId):[...ids,productId]);
+   return true;
+  }catch(error){setNotice({message:error.message})}
+  return false;
+ },[favoriteIds,nav,u]);
  const logout=()=>{api("/auth/logout",{method:"POST",body:JSON.stringify({refreshToken:localStorage.getItem("refreshToken")})}).catch(()=>{});clear();setU(null);setCart([]);nav("/")};
  return <div className="app-shell">
   <header className="site-header">
@@ -99,7 +126,7 @@ export default function App(){
      <NavLink to="/">{t("navigation.home")}</NavLink>
      <NavLink to="/menu">{t("navigation.menu")}</NavLink>
      <NavLink to="/contact">{t("navigation.contact")}</NavLink>
-     {u?.role==="CUSTOMER"&&<NavLink to="/orders">{t("navigation.myOrders")}</NavLink>}
+     {u?.role==="CUSTOMER"&&<><NavLink to="/orders">{t("navigation.myOrders")}</NavLink>{featureEnabled("favorites")&&<NavLink to="/favorites">{t("navigation.favorites")}</NavLink>}</>}
      {u?.role==="STAFF"&&<NavLink to="/manage">{t("navigation.orders")}</NavLink>}
      {u?.role==="ADMIN"&&<NavLink to="/dashboard">{t("navigation.dashboard")}</NavLink>}
     </nav>
@@ -116,17 +143,19 @@ export default function App(){
   {notice&&<div className="notice" role="status"><span>{notice.key?t(notice.key):localizeNotification(notice.message,t)}</span><button className="icon-button" type="button" onClick={()=>setNotice(null)} aria-label={t("navigation.dismissNotification")}><X size={18}/></button></div>}
   <main className="app-main" lang={i18n.resolvedLanguage==="ar"?"ar":"en"} dir={i18n.resolvedLanguage==="ar"?"rtl":"ltr"}>
    <Routes key={location.key}>
-    <Route path="/" element={<Home add={addToCart}/>}/>
-    <Route path="/menu" element={<Menu add={addToCart}/>}/>
-    <Route path="/products/:id" element={<ProductDetails add={addToCart}/>}/>
+    <Route path="/" element={<Home add={addToCart} favoriteIds={favoriteIds} toggleFavorite={favoritesFeature?.config.showOnCards?toggleFavorite:null}/>}/>
+    <Route path="/menu" element={<Menu add={addToCart} favoriteIds={favoriteIds} toggleFavorite={favoritesFeature?.config.showOnCards?toggleFavorite:null}/>}/>
+    <Route path="/products/:id" element={<ProductDetails add={addToCart} favoriteIds={favoriteIds} toggleFavorite={favoritesFeature?.config.showOnDetails?toggleFavorite:null}/>}/>
     <Route path="/contact" element={<Contact/>}/>
     <Route path="/cart" element={<Cart cart={cart} setCart={setCart} u={u}/>}/>
-    <Route path="/checkout" element={<Checkout cart={cart} setCart={setCart}/>}/>
-    <Route path="/orders" element={<Orders/>}/>
+    <Route path="/checkout" element={<Checkout cart={cart} setCart={setCart} featureSettings={featureSettings}/>}/>
+    <Route path="/orders" element={<Orders cart={cart} setCart={setCart} featureSettings={featureSettings}/>}/>
+    <Route path="/favorites" element={<Favorites user={u} favoriteIds={favoriteIds} toggleFavorite={toggleFavorite} add={addToCart}/>}/>
     <Route path="/manage" element={<WorkspaceLayout user={u}><Manage u={u}/></WorkspaceLayout>}/>
     <Route path="/dashboard" element={<WorkspaceLayout user={u}><Dashboard u={u}/></WorkspaceLayout>}/>
     <Route path="/admin/menu" element={<WorkspaceLayout user={u}><Suspense fallback={<section className="section page-section workspace-page"><p className="status-message" role="status">{t("common.loading")}</p></section>}><AdminMenu user={u}/></Suspense></WorkspaceLayout>}/>
     <Route path="/admin/settings" element={<WorkspaceLayout user={u}><Suspense fallback={<section className="section page-section workspace-page"><p className="status-message" role="status">{t("common.loading")}</p></section>}><AdminSettings user={u}/></Suspense></WorkspaceLayout>}/>
+    <Route path="/admin/features" element={<WorkspaceLayout user={u}><Suspense fallback={<section className="section page-section workspace-page"><p className="status-message" role="status">{t("common.loading")}</p></section>}><AdminFeatures user={u}/></Suspense></WorkspaceLayout>}/>
     <Route path="/admin/addons" element={<Navigate to="/admin/menu?tab=addons" replace/>}/>
     <Route path="/login" element={<Auth mode="login" done={d=>{save(d);setU(d.user);nav("/")}}/>}/>
     <Route path="/register" element={<Auth mode="register" done={d=>{save(d);setU(d.user);nav("/")}}/>}/>
@@ -151,12 +180,12 @@ function WorkspaceLayout({user,children}){
   <aside className="workspace-sidebar" aria-label={t("workspace.navigation")}>
    <p className="eyebrow">{t("workspace.eyebrow")}</p>
    <NavLink to="/manage"><ClipboardList size={17}/>{t("navigation.orders")}</NavLink>
-   {user.role==="ADMIN"&&<><NavLink to="/dashboard"><LayoutDashboard size={17}/>{t("navigation.overview")}</NavLink><NavLink to="/admin/menu"><Package size={17}/>{t("navigation.menuManagement")}</NavLink><NavLink to="/admin/settings"><Settings2 size={17}/>{t("navigation.settings")}</NavLink></>}
+    {user.role==="ADMIN"&&<><NavLink to="/dashboard"><LayoutDashboard size={17}/>{t("navigation.overview")}</NavLink><NavLink to="/admin/menu"><Package size={17}/>{t("navigation.menuManagement")}</NavLink><NavLink to="/admin/settings"><Settings2 size={17}/>{t("navigation.settings")}</NavLink><NavLink to="/admin/features"><Settings2 size={17}/>{t("navigation.features")}</NavLink></>}
   </aside>
   <div className="workspace-content">{children}</div>
  </div>
 }
-function Home({add}){
+function Home({add,favoriteIds,toggleFavorite}){
   const{t}=useTranslation();
  const[items,S]=useState([]),[error,E]=useState(""),[loading,L]=useState(true),[reload,R]=useState(0);
  useEffect(()=>{let active=true;L(true);E("");api("/products?limit=3&sortBy=most_ordered").then(d=>{if(active)S(d.items)}).catch(e=>{if(active)E(e.message)}).finally(()=>{if(active)L(false)});return()=>{active=false}},[reload]);
@@ -181,7 +210,7 @@ function Home({add}){
      <div className="section-heading__copy"><p className="eyebrow">{t("home.favouritesEyebrow")}</p><ScrollReveal as="h2">{t("home.favouritesTitle")}</ScrollReveal><p>{t("home.favouritesDescription")}</p></div>
      <Link className="text-link" to="/menu">{t("home.seeMenu")} <ArrowRight className="directional-icon" size={16}/></Link>
    </div>
-    {loading?<p className="status-message" role="status">{t("home.loading")}</p>:error?<p className="error" role="alert">{t("home.loadError",{error:localizeApiError(error,t)})} <button className="button button--outline button--compact" onClick={()=>R(value=>value+1)}>{t("common.retry")}</button></p>:items.length?<div className="product-grid">{items.map((p,index)=><Card key={p.id} p={p} add={add} revealDelay={index*70}/>)}</div>:<p className="empty-state">{t("home.empty")}</p>}
+    {loading?<p className="status-message" role="status">{t("home.loading")}</p>:error?<p className="error" role="alert">{t("home.loadError",{error:localizeApiError(error,t)})} <button className="button button--outline button--compact" onClick={()=>R(value=>value+1)}>{t("common.retry")}</button></p>:items.length?<div className="product-grid">{items.map((p,index)=><Card key={p.id} p={p} add={add} favorite={favoriteIds?.includes(p.id)} toggleFavorite={toggleFavorite} revealDelay={index*70}/>)}</div>:<p className="empty-state">{t("home.empty")}</p>}
   </section>
   <section className="section home-why">
    <div className="home-section-heading"><p className="eyebrow">{t("home.whyEyebrow")}</p><ScrollReveal as="h2">{t("home.whyTitle")}</ScrollReveal></div>
@@ -204,20 +233,21 @@ function ProductImage({src,alt="",className="",width=800,height=600,loading="laz
  if(failed)return <div className={`product-image-fallback ${className}`.trim()} role={alt?"img":undefined} aria-label={alt||undefined} aria-hidden={alt?undefined:true}><UtensilsCrossed size={27}/><span>fork<span className="brand__amp">&</span>flame</span></div>;
  return <img className={className} src={src} alt={alt} width={width} height={height} loading={loading} decoding="async" fetchPriority={fetchPriority} onError={()=>F(true)}/>;
 }
-const Card=memo(function Card({p,add,revealDelay=0}){
+const Card=memo(function Card({p,add,favorite=false,toggleFavorite,revealDelay=0}){
   const{t}=useTranslation();
  const available=productCanBeOrdered(p);
  return <ScrollReveal as="article" className="product-card" delay={revealDelay}>
+  {toggleFavorite&&<button className={`favorite-toggle${favorite?" is-active":""}`} type="button" aria-pressed={favorite} aria-label={favorite?t("features.removeFavorite",{name:p.name}):t("features.addFavorite",{name:p.name})} onClick={()=>toggleFavorite(p.id)}><Heart size={17} fill={favorite?"currentColor":"none"}/></button>}
   <Link className="product-card__image" to={`/products/${p.id}`} tabIndex={-1} aria-hidden="true"><ProductImage src={p.imageUrl} className="product-card__photo"/></Link>
   <div className="product-card__body">
     <div className="product-card__meta"><p className="product-card__category" dir="auto">{p.category?.name||t("products.fromKitchen")}</p><span className={available?"product-card__availability":"product-card__availability product-card__availability--unavailable"}>{available?t("products.available"):t("products.outOfStock")}</span></div>
     <h3><Link to={`/products/${p.id}`} dir="auto">{p.name}</Link></h3>
     <p className="product-card__description" dir="auto">{p.description||t("products.fallbackDescription")}</p>
-    <div className="product-card__footer"><strong dir="auto">{money(p.price)}</strong>{add&&<button className="button button--primary button--compact" aria-label={`${t("products.addToCart")}: ${p.name}`} disabled={!available} onClick={()=>add(p)}>{available?<><Plus size={16}/>{t("products.add")}</>:t("products.outOfStock")}</button>}</div>
+    <div className="product-card__footer"><strong dir="auto">{money(p.price)}</strong>{add&&(p.hasConfigurableOptions&&available?<Link className="button button--primary button--compact" to={`/products/${p.id}`}>{t("products.customize")}</Link>:<button className="button button--primary button--compact" aria-label={`${t("products.addToCart")}: ${p.name}`} disabled={!available} onClick={()=>add(p)}>{available?<><Plus size={16}/>{t("products.add")}</>:t("products.outOfStock")}</button>)}</div>
   </div>
  </ScrollReveal>
 });
-function Menu({add}){
+function Menu({add,favoriteIds,toggleFavorite}){
   const{t}=useTranslation();
  const[items,S]=useState([]),[cats,C]=useState([]),[cat,T]=useState(""),[q,Q]=useState(""),[debouncedQ,DQ]=useState(""),[page,P]=useState(1),[pages,PG]=useState(1),[sortBy,SB]=useState("most_ordered"),[viewMode,V]=useState("grid"),[loading,L]=useState(true),[error,E]=useState(""),[categoryError,CE]=useState(""),[reload,R]=useState(0),[unfilteredResult,UR]=useState(null);
  const sortOptions=[
@@ -259,8 +289,27 @@ function Menu({add}){
    </div>
   </div>
   {loadError&&<p className="error" role="alert">{t("menu.loadError",{error:localizeApiError(loadError,t)})} <button className="button button--outline button--compact" onClick={()=>{CE("");R(n=>n+1)}}>{t("common.retry")}</button></p>}
-  {loading?<p className="status-message" role="status">{t("menu.loading")}</p>:!loadError&&!items.length?<p className="empty-state">{t("menu.empty")}</p>:<div className={viewMode==="list"?"product-grid product-grid--list":"product-grid"}>{items.map((p,index)=><Card key={p.id} p={p} add={add} revealDelay={index%3*70}/>)}</div>}
+  {loading?<p className="status-message" role="status">{t("menu.loading")}</p>:!loadError&&!items.length?<p className="empty-state">{t("menu.empty")}</p>:<div className={viewMode==="list"?"product-grid product-grid--list":"product-grid"}>{items.map((p,index)=><Card key={p.id} p={p} add={add} favorite={favoriteIds?.includes(p.id)} toggleFavorite={toggleFavorite} revealDelay={index%3*70}/>)}</div>}
   <div className="pagination" aria-label={t("menu.pages")}><button className="button button--outline button--compact" disabled={page<=1||loading} onClick={()=>P(page-1)}><ArrowLeft className="directional-icon" size={16}/>{t("common.previous")}</button><span>{t("common.pageOf",{current:formatNumber(page),total:formatNumber(pages||1)})}</span><button className="button button--outline button--compact" disabled={page>=pages||loading} onClick={()=>P(page+1)}>{t("common.next")}<ArrowRight className="directional-icon" size={16}/></button></div>
+ </section>
+}
+function Favorites({user,favoriteIds,toggleFavorite,add}){
+ const{t}=useTranslation();
+ const[items,setItems]=useState([]),[loading,setLoading]=useState(true),[error,setError]=useState("");
+ const[reload,setReload]=useState(0);
+ useEffect(()=>{
+  let active=true;
+  if(user?.role!=="CUSTOMER"){setLoading(false);return()=>{active=false}}
+  setLoading(true);setError("");
+  api("/favorites").then(data=>{if(active)setItems(data.items)}).catch(e=>{if(active)setError(e.message)}).finally(()=>{if(active)setLoading(false)});
+  return()=>{active=false};
+ },[user,reload]);
+ useEffect(()=>setItems(current=>current.filter(item=>favoriteIds.includes(item.id))),[favoriteIds]);
+ if(user?.role!=="CUSTOMER")return <section className="section page-section"><div className="page-heading"><p className="eyebrow">{t("features.favorites")}</p><ScrollReveal as="h1">{t("features.favorites")}</ScrollReveal></div><p>{t("workspace.managementRequired")} <Link to="/login">{t("workspace.signIn")}</Link></p></section>;
+ return <section className="section page-section">
+  <div className="page-heading"><p className="eyebrow">{t("features.favorites")}</p><ScrollReveal as="h1">{t("features.favoriteProducts")}</ScrollReveal></div>
+  {error&&<p className="error" role="alert">{localizeApiError(error,t)} <button className="button button--outline button--compact" onClick={()=>setReload(value=>value+1)}>{t("common.retry")}</button></p>}
+  {loading?<p className="status-message" role="status">{t("common.loading")}</p>:!items.length&&!error?<div className="empty-state"><Heart size={24}/><h2>{t("features.noFavorites")}</h2><p>{t("features.noFavoritesDescription")}</p><Link className="button button--primary" to="/menu">{t("home.seeMenu")}</Link></div>:<div className="product-grid">{items.map((product,index)=><Card key={product.id} p={product} add={add} favorite={favoriteIds.includes(product.id)} toggleFavorite={toggleFavorite} revealDelay={index%3*70}/>)}</div>}
  </section>
 }
 function Contact(){
@@ -302,29 +351,74 @@ function Contact(){
   </div>
  </section>
 }
-function ProductDetails({add}){
- const{t}=useTranslation();
- const{id}=useParams(),[product,setProduct]=useState(null),[error,setError]=useState(""),[loading,setLoading]=useState(true),[selectedAddonIds,setSelectedAddonIds]=useState([]);
- useEffect(()=>{let active=true;setLoading(true);setError("");api(`/products/${id}`).then(data=>{if(active){setProduct(data.product);setSelectedAddonIds([])}}).catch(e=>{if(active)setError(e.message)}).finally(()=>{if(active)setLoading(false)});return()=>{active=false}},[id]);
+function ProductDetails({add,favoriteIds,toggleFavorite}){
+ const{t,i18n}=useTranslation();
+ const{id}=useParams(),[product,setProduct]=useState(null),[error,setError]=useState(""),[reviewError,setReviewError]=useState(""),[reviews,setReviews]=useState([]),[loading,setLoading]=useState(true),[selectedAddonIds,setSelectedAddonIds]=useState([]),[selectedOptionIds,setSelectedOptionIds]=useState([]),[customizationNotes,setCustomizationNotes]=useState("");
+ useEffect(()=>{let active=true;setLoading(true);setError("");api(`/products/${id}`).then(data=>{if(active){setProduct(data.product);setSelectedAddonIds([]);setSelectedOptionIds((data.product.optionGroups||[]).flatMap(group=>group.options.filter(option=>option.isDefault).map(option=>option.id)));setCustomizationNotes("")}}).catch(e=>{if(active)setError(e.message)}).finally(()=>{if(active)setLoading(false)});return()=>{active=false}},[id]);
+ useEffect(()=>{let active=true;setReviews([]);setReviewError("");api(`/reviews/products/${id}`).then(data=>{if(active)setReviews(data.items)}).catch(e=>{if(active)setReviewError(e.message)});return()=>{active=false}},[id]);
  if(loading)return <section className="section page-section"><p className="status-message" role="status">{t("products.loading")}</p></section>;
  if(error)return <section className="section page-section"><p className="error" role="alert">{t("products.loadError",{error:localizeApiError(error,t)})}</p><Link className="text-link" to="/menu">{t("products.backToMenu")} <ArrowLeft className="directional-icon" size={16}/></Link></section>;
  const availableAddons=product.addons||[];
  const selectedAddons=availableAddons.filter(addon=>selectedAddonIds.includes(addon.id));
- const totalPrice=Number(product.price)+selectedAddons.reduce((sum,addon)=>sum+Number(addon.price),0);
- return <section className="section page-section product-detail">
+ const optionGroups=product.optionGroups||[];
+ const selectedOptions=optionGroups.flatMap(group=>group.options.filter(option=>selectedOptionIds.includes(option.id)).map(option=>({
+  ...option,groupId:group.id,kind:group.kind,groupNameEn:group.nameEn,groupNameAr:group.nameAr,
+ })));
+ const totalPrice=Number(product.price)+selectedAddons.reduce((sum,addon)=>sum+Number(addon.price),0)+selectedOptions.reduce((sum,option)=>sum+Number(option.price),0);
+ const mealCustomization=product.features?.mealCustomization||{};
+ const favorite=favoriteIds?.includes(product.id);
+ const requiredOptionsSelected=optionGroups.every(group=>{
+  const count=group.options.filter(option=>selectedOptionIds.includes(option.id)).length;
+  const minimum=group.required?Math.max(1,group.minSelections):group.minSelections;
+  return count>=minimum&&count<=group.maxSelections;
+ });
+ const ratedReviews=reviews.filter(review=>review.rating!==null);
+ const averageRating=ratedReviews.length?ratedReviews.reduce((sum,review)=>sum+review.rating,0)/ratedReviews.length:0;
+ return <>
+ <section className="section page-section product-detail">
   <ScrollReveal as="div" className="product-detail__image"><ProductImage src={product.imageUrl} alt={product.name} width={1000} height={750} fetchPriority="high"/></ScrollReveal>
-  <div className="product-detail__content"><Link className="back-link" to="/menu"><ArrowLeft className="directional-icon" size={16}/>{t("products.backToMenu")}</Link><p className="eyebrow" dir="auto">{product.category?.name||t("products.fromKitchen")}</p><ScrollReveal as="h1" dir="auto">{product.name}</ScrollReveal><ScrollReveal as="p" className="product-detail__description" dir="auto" delay={70}>{product.description||t("products.freshDescription")}</ScrollReveal><p className="product-detail__price" dir="auto">{t("products.totalPrice")}: {money(totalPrice)}</p>
+  <div className="product-detail__content"><Link className="back-link" to="/menu"><ArrowLeft className="directional-icon" size={16}/>{t("products.backToMenu")}</Link>{toggleFavorite&&<button className={`favorite-toggle product-detail__favorite${favorite?" is-active":""}`} type="button" aria-pressed={favorite} onClick={()=>toggleFavorite(product.id)}>{<Heart size={17} fill={favorite?"currentColor":"none"}/>} {favorite?t("features.removeFavoriteShort"):t("features.addFavoriteShort")}</button>}<p className="eyebrow" dir="auto">{product.category?.name||t("products.fromKitchen")}</p><ScrollReveal as="h1" dir="auto">{product.name}</ScrollReveal><ScrollReveal as="p" className="product-detail__description" dir="auto" delay={70}>{product.description||t("products.freshDescription")}</ScrollReveal><p className="product-detail__price" dir="auto">{t("products.totalPrice")}: {money(totalPrice)}</p>
+   {!!optionGroups.length&&<div className="product-option-groups">{optionGroups.map(group=>{
+    const groupTitle=i18n.resolvedLanguage==="ar"?group.nameAr:group.nameEn;
+    const selectedInGroup=selectedOptionIds.filter(optionId=>group.options.some(option=>option.id===optionId));
+    const minimum=group.required?Math.max(1,group.minSelections):group.minSelections;
+    return <fieldset className="addon-choice-group" key={group.id}>
+     <legend>{groupTitle}{minimum>0&&<small> · {t("features.chooseAtLeast",{count:formatNumber(minimum)})}</small>}</legend>
+     {!group.required&&minimum===0&&selectedInGroup.length>0&&<button className="text-button" type="button" onClick={()=>setSelectedOptionIds(ids=>ids.filter(id=>!group.options.some(option=>option.id===id)))}>{t("features.clearSelection")}</button>}
+     {group.options.map(option=>{
+      const selected=selectedOptionIds.includes(option.id);
+      const optionName=i18n.resolvedLanguage==="ar"?option.nameAr:option.nameEn;
+      const locked=group.selectionType==="MULTIPLE"&&selectedInGroup.length>=group.maxSelections&&!selected;
+      const cannotRemove=selected&&selectedInGroup.length<=minimum;
+      return <label className="addon-choice" key={option.id}>
+       <input type={group.selectionType==="SINGLE"?"radio":"checkbox"} name={`option-group-${group.id}`} checked={selected} disabled={locked||cannotRemove} onChange={event=>{
+        if(group.selectionType==="SINGLE")setSelectedOptionIds(ids=>[...ids.filter(id=>!group.options.some(item=>item.id===id)),option.id]);
+        else setSelectedOptionIds(ids=>event.target.checked?[...ids,option.id]:ids.filter(id=>id!==option.id));
+       }}/>
+       <span className="addon-choice__copy"><strong dir="auto">{optionName}</strong></span>
+       {Number(option.price)>0&&<span className="addon-choice__price" dir="auto">+{money(option.price)}</span>}
+      </label>
+     })}
+    </fieldset>
+   })}</div>}
    {!!availableAddons.length&&<fieldset className="addon-choice-group"><legend>{t("addons.title")}</legend>{availableAddons.map(addon=><label className="addon-choice" key={addon.id}>
     <input type="checkbox" checked={selectedAddonIds.includes(addon.id)} onChange={event=>setSelectedAddonIds(ids=>event.target.checked?[...ids,addon.id]:ids.filter(id=>id!==addon.id))}/>
     {addon.imageUrl&&<ProductImage src={addon.imageUrl} alt="" className="addon-choice__image" width={100} height={100}/>}
     <span className="addon-choice__copy"><strong dir="auto">{addon.name}</strong>{addon.description&&<small dir="auto">{addon.description}</small>}</span>
     <span className="addon-choice__price" dir="auto">+{money(addon.price)}</span>
    </label>)}</fieldset>}
-   <p className={productCanBeOrdered(product)?"availability":"availability availability--unavailable"}>{productCanBeOrdered(product)?t("products.available"):t("products.unavailable")}</p><button className="button button--primary" disabled={!productCanBeOrdered(product)} onClick={()=>add(product,selectedAddons)}><Plus size={17}/>{productCanBeOrdered(product)?t("products.addToCart"):t("products.outOfStock")}</button></div>
+   {mealCustomization.specialInstructionsEnabled&&<label className="product-customization-notes">{t("features.specialInstructions")}<textarea rows={3} maxLength={mealCustomization.specialInstructionsMaxLength||300} value={customizationNotes} onChange={event=>setCustomizationNotes(event.target.value)}/></label>}
+   {!requiredOptionsSelected&&<p className="summary-note" role="status">{t("features.requiredOptionsMissing")}</p>}
+   <p className={productCanBeOrdered(product)?"availability":"availability availability--unavailable"}>{productCanBeOrdered(product)?t("products.available"):t("products.unavailable")}</p><button className="button button--primary" disabled={!productCanBeOrdered(product)||!requiredOptionsSelected} onClick={()=>add(product,selectedAddons,selectedOptions,customizationNotes)}><Plus size={17}/>{productCanBeOrdered(product)?t("products.addToCart"):t("products.outOfStock")}</button></div>
  </section>
+ {!!reviews.length||reviewError?<section className="section product-reviews"><div className="section-heading"><div><p className="eyebrow">{t("features.customerReviews")}</p><h2>{t("features.reviewCount",{count:formatNumber(reviews.length)})}</h2></div>{averageRating>0&&<strong className="product-reviews__average"><Star size={17} fill="currentColor"/>{averageRating.toFixed(1)}</strong>}</div>
+   {reviewError&&<p className="error" role="alert">{localizeApiError(reviewError,t)}</p>}
+   <div className="product-reviews__list">{reviews.map(review=><article className="product-review-card" key={review.id}><div><strong dir="auto">{review.user.name}</strong>{review.rating!==null&&<span className="product-review-card__rating"><Star size={14} fill="currentColor"/>{formatNumber(review.rating)}</span>}</div>{review.comment&&<p dir="auto">{review.comment}</p>}{review.adminResponse&&<p className="product-review-card__response" dir="auto"><strong>{t("features.adminResponse")}:</strong> {review.adminResponse}</p>}</article>)}</div>
+ </section>:null}
+ </>
 }
 function Cart({cart,setCart,u}){
- const{t}=useTranslation();
+ const{t,i18n}=useTranslation();
  const sub=cart.reduce((sum,p)=>sum+cartItemTotal(p),0);
  return <section className="section page-section">
   <div className="page-heading"><p className="eyebrow">{t("cart.eyebrow")}</p><ScrollReveal as="h1">{t("cart.title")}</ScrollReveal></div>
@@ -334,6 +428,8 @@ function Cart({cart,setCart,u}){
      <ProductImage src={p.imageUrl} className="cart-item__image" width={800} height={600}/>
      <div className="cart-item__details"><h2 dir="auto">{p.name}</h2><p dir="auto">{t("cart.priceEach",{price:money(p.price)})}</p>
       {!!p.addons?.length&&<><p className="cart-item__addons-title">{t("cart.selectedAddons")}</p><ul className="cart-item__addons">{p.addons.map(addon=><li key={addon.id} dir="auto"><span>{addon.name}</span><span>{money(addon.price)}</span></li>)}</ul></>}
+      {!!p.selectedOptions?.length&&<><p className="cart-item__addons-title">{t("features.selectedOptions")}</p><ul className="cart-item__addons">{p.selectedOptions.map(option=><li key={option.id} dir="auto"><span>{i18n.resolvedLanguage==="ar"?option.nameAr:option.nameEn}</span><span>{money(option.price)}</span></li>)}</ul></>}
+      {p.customizationNotes&&<p className="cart-item__customization" dir="auto">{t("features.specialInstructions")}: {p.customizationNotes}</p>}
       <div className="quantity-control" aria-label={t("cart.quantityFor",{name:p.name})}><button className={p.quantity===1?"quantity-control__remove":""} type="button" aria-label={p.quantity===1?t("cart.removeItem",{name:p.name}):t("cart.decrease",{name:p.name})} onClick={()=>setCart(items=>p.quantity===1?items.filter(item=>cartLineKey(item)!==key):items.map(item=>cartLineKey(item)===key?{...item,quantity:item.quantity-1}:item))}>{p.quantity===1?<Trash2 size={15}/>:<Minus size={15}/>}</button><span dir="ltr" key={p.quantity}>{formatNumber(p.quantity)}</span><button type="button" aria-label={t("cart.increase",{name:p.name})} disabled={productQuantity>=productOrderLimit(p)} onClick={()=>setCart(items=>items.map(item=>cartLineKey(item)===key?{...item,quantity:item.quantity+1}:item))}><Plus size={15}/></button></div></div>
      <div className="cart-item__end"><strong dir="auto">{money(cartItemTotal(p))}</strong></div>
     </article>})}</div>
@@ -365,17 +461,19 @@ function CheckoutPicker({id,label,value,options,onChange,disabled=false,placehol
 }
 const couponErrorMessages=new Set(["Invalid coupon code.","This coupon has expired or is no longer available."]);
 const isCouponError=message=>couponErrorMessages.has(message);
-function Checkout({cart,setCart}){
+function Checkout({cart,setCart,featureSettings}){
   const{t}=useTranslation();
   const [form,setForm]=useState({street:"",paymentMethod:"CASH",phoneNumber:""});
   const [zones,setZones]=useState([]),[deliveryZoneId,setDeliveryZoneId]=useState("");
   const [zonesLoading,setZonesLoading]=useState(true),[zonesError,setZonesError]=useState("");
   const [couponDraft,setCouponDraft]=useState(""),[appliedCoupon,setAppliedCoupon]=useState("");
+  const [loyaltyBalance,setLoyaltyBalance]=useState(0),[redeemPoints,setRedeemPoints]=useState("0");
   const [quote,setQuote]=useState(null),[quoteLoading,setQuoteLoading]=useState(false),[quoteError,setQuoteError]=useState(""),[couponError,setCouponError]=useState("");
   const [error,setError]=useState(""),[busy,setBusy]=useState(false),[paymobOrderId,setPaymobOrderId]=useState("");
   const inFlight=useRef(false),nav=useNavigate();
   const subtotal=cart.reduce((sum,p)=>sum+cartItemTotal(p),0);
   const selectedZone=zones.find(zone=>zone.id===deliveryZoneId);
+  const loyaltyFeature=featureSettings.find(feature=>feature.key==="loyalty_points"&&feature.enabled);
   const paymentOptions=[{value:"CASH",label:t("checkout.cash")},{value:"CARD",label:t("checkout.cardDemo")}];
   useEffect(()=>{
     let active=true;
@@ -388,6 +486,12 @@ function Checkout({cart,setCart}){
   },[]);
   useEffect(()=>{
     let active=true;
+    if(!loyaltyFeature){setLoyaltyBalance(0);setRedeemPoints("0");return()=>{active=false}}
+    api("/loyalty/balance").then(data=>{if(active)setLoyaltyBalance(data.points)}).catch(error=>{if(active){setLoyaltyBalance(0);setQuoteError(error.message)}});
+    return()=>{active=false};
+  },[loyaltyFeature]);
+  useEffect(()=>{
+    let active=true;
     setQuote(null);
     setQuoteError("");
     setCouponError("");
@@ -395,6 +499,7 @@ function Checkout({cart,setCart}){
     setQuoteLoading(true);
     const body={items:cartOrderItems(cart),deliveryZoneId};
     if(appliedCoupon)body.couponCode=appliedCoupon;
+    body.loyaltyPoints=Number(redeemPoints)||0;
     api("/orders/quote",{method:"POST",body:JSON.stringify(body)}).then(data=>{
       if(active)setQuote(data.quote);
     }).catch(e=>{
@@ -403,7 +508,7 @@ function Checkout({cart,setCart}){
       else setQuoteError(e.message);
     }).finally(()=>{if(active)setQuoteLoading(false)});
     return()=>{active=false};
-  },[cart,deliveryZoneId,appliedCoupon]);
+  },[cart,deliveryZoneId,appliedCoupon,redeemPoints]);
   function applyCoupon(){
     if(!couponDraft.trim()){
       setQuoteError("");
@@ -426,6 +531,7 @@ function Checkout({cart,setCart}){
       const {order}=await api("/orders",{method:"POST",body:JSON.stringify({
         items:cartOrderItems(cart),
         deliveryZoneId, couponCode:appliedCoupon||undefined,
+        loyaltyPoints:Number(redeemPoints)||0,
         address:{street:form.street,city:selectedZone.name},paymentMethod:form.paymentMethod,
         phoneNumber:form.phoneNumber,
       })});
@@ -475,11 +581,17 @@ function Checkout({cart,setCart}){
           <label>{t("checkout.couponCode")}<input disabled={busy} autoCapitalize="characters" maxLength="32" value={couponDraft} onChange={e=>setCouponDraft(e.target.value.toUpperCase())} onKeyDown={e=>{if(e.key==="Enter"){e.preventDefault();applyCoupon()}}}/></label>
           <div className="form-actions"><button className="button button--outline" type="button" disabled={busy||quoteLoading||!deliveryZoneId} onClick={applyCoupon}>{t("checkout.applyCoupon")}</button>{appliedCoupon&&<button className="button button--quiet" type="button" disabled={busy||quoteLoading} onClick={removeCoupon}>{t("checkout.removeCoupon")}</button>}</div>
         </div>
+        {loyaltyFeature&&<div className="loyalty-redemption">
+         <div><strong>{t("features.loyaltyPoints")}</strong><small>{t("features.availablePoints",{count:formatNumber(loyaltyBalance)})}</small></div>
+         <label>{t("features.redeemPoints")}<input type="number" min="0" max={Math.min(loyaltyBalance,loyaltyFeature.config.maximumRedeemPointsPerOrder)} step="1" value={redeemPoints} disabled={busy||loyaltyBalance===0} onChange={event=>setRedeemPoints(event.target.value)}/></label>
+         <small>{t("features.pointsValue",{value:money(Number(redeemPoints||0)*loyaltyFeature.config.valuePerPoint)})}</small>
+        </div>}
         {couponError&&<p className="error" role="alert">{localizeApiError(couponError,t)}</p>}
         <CheckoutPicker id="payment-method" label={t("checkout.paymentMethod")} value={form.paymentMethod} options={paymentOptions} onChange={paymentMethod=>setForm(current=>({...current,paymentMethod}))} disabled={busy}/>
         <div className="summary-line"><span>{t("cart.subtotal")}</span><strong dir="auto">{money(quote?.subtotal??subtotal)}</strong></div>
         <div className="summary-line"><span>{t("cart.delivery")}</span><strong dir="auto">{quote?money(quote.deliveryFee):quoteLoading?t("common.loading"):"—"}</strong></div>
         {Number(quote?.discountAmount)>0&&<div className="summary-line"><span>{t("checkout.discount")}{quote.couponCode&&<span dir="ltr"> ({quote.couponCode})</span>}</span><strong dir="auto">−{money(quote.discountAmount)}</strong></div>}
+        {Number(quote?.loyaltyDiscountAmount)>0&&<div className="summary-line"><span>{t("features.loyaltyDiscount",{count:formatNumber(quote.loyaltyPointsRedeemed)})}</span><strong dir="auto">−{money(quote.loyaltyDiscountAmount)}</strong></div>}
         <div className="checkout-total"><span>{t("checkout.estimatedTotal")}</span><strong dir="auto">{quote?money(quote.total):quoteLoading?t("common.loading"):"—"}</strong></div>
         {quoteError&&<p className="error" role="alert">{localizeApiError(quoteError,t)}</p>}
         {error&&<p className="error" role="alert">{localizeApiError(error,t)} <Link to="/cart">{t("checkout.reviewBasket")}</Link></p>}
@@ -511,14 +623,19 @@ function Auth({mode,done}){
   </form>
  </section>
 }
-function Orders(){
-  const{t}=useTranslation();
+function Orders({cart,setCart,featureSettings}){
+  const{t,i18n}=useTranslation();
   const location=useLocation();
+  const nav=useNavigate();
   const confirmation=location.state?.orderNumber;
   const paymentOrderId=new URLSearchParams(location.search).get("paymentOrderId");
   const [orders,setOrders]=useState([]),[error,setError]=useState(null);
+  const [reviews,setReviews]=useState([]);
   const [loading,setLoading]=useState(true),[busy,setBusy]=useState(null);
   const inFlight=useRef(false);
+  const reorderFeature=featureSettings.find(feature=>feature.key==="reorder"&&feature.enabled);
+  const trackingFeature=featureSettings.find(feature=>feature.key==="order_tracking"&&feature.enabled);
+  const reviewFeature=featureSettings.find(feature=>feature.key==="customer_reviews"&&feature.enabled);
   useEffect(()=>{
     let active=true,timer;
     let attempts=0;
@@ -538,6 +655,19 @@ function Orders(){
     load();
     return()=>{active=false;window.clearTimeout(timer)};
   },[paymentOrderId]);
+  useEffect(()=>{
+    let active=true;
+    const refreshOrders=()=>{
+      api("/orders/mine").then(data=>{if(active)setOrders(data.orders)}).catch(e=>{if(active)setError(e.message)});
+    };
+    window.addEventListener("order:update",refreshOrders);
+    return()=>{active=false;window.removeEventListener("order:update",refreshOrders)};
+  },[]);
+  useEffect(()=>{
+    let active=true;
+    if(reviewFeature)api("/reviews/mine").then(data=>{if(active)setReviews(data.items)}).catch(e=>{if(active)setError(e.message)});
+    return()=>{active=false};
+  },[reviewFeature]);
   async function cancel(order){
     if(inFlight.current||!window.confirm(t("orders.cancelConfirm",{orderNumber:order.orderNumber})))return;
     inFlight.current=true;
@@ -551,6 +681,28 @@ function Orders(){
       try{setOrders((await api("/orders/mine")).orders)}catch(refreshError){setError({key:"orders.refreshFailure",options:{error:localizeApiError(e,t),refreshError:localizeApiError(refreshError,t)}})}
     }finally{inFlight.current=false;setBusy(null)}
   }
+  async function reorder(order){
+    if(inFlight.current)return;
+    inFlight.current=true;setBusy(order.id);setError(null);
+    try{
+      const{items}=await api(`/orders/${order.id}/reorder`,{method:"POST"});
+      const products=await Promise.all(items.map(item=>api(`/products/${item.productId}`).then(data=>({item,product:data.product}))));
+      let next=[...cart];
+      for(const{item,product}of products){
+        const selectedAddons=product.addons.filter(addon=>item.addonIds.includes(addon.id));
+        const allOptions=product.optionGroups.flatMap(group=>group.options.map(option=>({...option,groupId:group.id,kind:group.kind,groupNameEn:group.nameEn,groupNameAr:group.nameAr})));
+        const selectedOptions=allOptions.filter(option=>item.optionIds.includes(option.id));
+        if(selectedAddons.length!==item.addonIds.length||selectedOptions.length!==item.optionIds.length){setError({key:"features.reorderOptionsUnavailable"});return}
+        const currentQuantity=next.filter(entry=>entry.id===product.id).reduce((sum,entry)=>sum+entry.quantity,0);
+        if(currentQuantity+item.quantity>productOrderLimit(product)){setError({key:"features.reorderStockUnavailable",options:{name:product.name}});return}
+        next=mergeCartItem(next,product,selectedAddons,selectedOptions,item.customizationNotes||"",item.quantity);
+      }
+      setCart(next);nav("/cart");
+    }catch(e){setError(e.message)}
+    finally{inFlight.current=false;setBusy(null)}
+  }
+  function reviewSubmitted(review){setReviews(current=>current.some(item=>item.id===review.id)?current.map(item=>item.id===review.id?review:item):[...current,review])}
+  function reviewDeleted(id){setReviews(current=>current.filter(review=>review.id!==id))}
   return <section className="section page-section">
     <div className="page-heading"><p className="eyebrow">{t("orders.eyebrow")}</p><ScrollReveal as="h1">{t("orders.title")}</ScrollReveal><ScrollReveal as="p" delay={70}>{t("orders.description")}</ScrollReveal></div>
     {confirmation&&<p className="success-message" role="status"><Check size={18}/>{t("orders.placed",{orderNumber:confirmation})}</p>}
@@ -560,6 +712,7 @@ function Orders(){
       <div className="order-card__header"><div><p className="eyebrow">{t("orders.orderLabel")}</p><h2 dir="ltr">{order.orderNumber}</h2></div><StatusBadge status={order.status}/></div>
       <p className="order-card__items" dir="auto">{order.items.map(item=>t("orders.quantityName",{quantity:formatNumber(item.quantity),name:item.product.name})).join(", ")}</p>
       {order.paymentMethod==="CARD"&&order.payment&&<p className="summary-note" role={order.payment.status==="PENDING"?"status":undefined}>{t("orders.paymentStatus")}: {t(`orders.paymentStatuses.${order.payment.status}`)}</p>}
+      {trackingFeature&&<OrderTimeline order={order} feature={trackingFeature} locale={i18n.resolvedLanguage}/>}
       <div className="order-card__meta"><strong dir="auto">{money(order.total)}</strong><details><summary>{t("orders.details")}</summary>
         <p>{t("orders.deliveryArea")}: {order.deliveryZone?.name||order.address?.city||t("orders.notAvailable")}</p>
         <p>{t("orders.delivery")}: {order.address?`${order.address.street}, ${order.address.city}`:t("orders.notAvailable")}</p>
@@ -569,11 +722,58 @@ function Orders(){
         {order.paymentMethod==="CARD"&&order.payment&&<p>{t("orders.paymentStatus")}: {t(`orders.paymentStatuses.${order.payment.status}`)}</p>}
         <ul>{order.items.map(item=><li key={item.id} dir="auto">{t("orders.lineItem",{quantity:formatNumber(item.quantity),name:item.product.name,price:money(item.lineTotal)})}
           {!!item.addons?.length&&<><span className="order-item-addons-title">{t("orders.addOns")}</span><ul className="order-item-addons">{item.addons.map(addon=><li key={addon.id} dir="auto">{addon.name} · {money(addon.price)}</li>)}</ul></>}
+          {!!item.optionSnapshots?.length&&<><span className="order-item-addons-title">{t("features.selectedOptions")}</span><ul className="order-item-addons">{item.optionSnapshots.map(option=><li key={option.id} dir="auto">{i18n.resolvedLanguage==="ar"?option.optionNameAr:option.optionNameEn} · {money(option.price)}</li>)}</ul></>}
+          {item.customizationNotes&&<p className="cart-item__customization" dir="auto">{t("features.specialInstructions")}: {item.customizationNotes}</p>}
         </li>)}</ul>
       </details></div>
+      {reorderFeature&&reorderFeature.config.showInOrderHistory&&reorderFeature.config.eligibleStatuses.includes(order.status)&&<button type="button" className="button button--outline button--compact" disabled={Boolean(busy)} onClick={()=>reorder(order)}>{busy===order.id?t("features.reordering"):t("features.reorder")}</button>}
+      {reviewFeature&&reviewFeature.config.eligibleStatuses.includes(order.status)&&<div className="order-review-list">{[...new Map(order.items.map(item=>[item.productId,item])).values()].map(item=>{
+        const review=reviews.find(entry=>entry.orderId===order.id&&entry.productId===item.productId);
+        return <OrderReviewForm key={`${order.id}-${item.productId}`} orderId={order.id} product={item.product} feature={reviewFeature} review={review} onSubmitted={reviewSubmitted} onDeleted={reviewDeleted}/>;
+      })}</div>}
       {["PENDING","CONFIRMED"].includes(order.status)&&<button type="button" className="button button--outline button--compact order-cancel" aria-busy={busy===order.id} disabled={Boolean(busy)} onClick={()=>cancel(order)}>{busy===order.id?t("orders.cancelling"):t("orders.cancelOrder")}</button>}
     </article>)}</div>
   </section>
+}
+function OrderReviewForm({orderId,product,feature,review,onSubmitted,onDeleted}){
+ const{t}=useTranslation();
+ const[rating,setRating]=useState(review?.rating||5),[comment,setComment]=useState(review?.comment||""),[busy,setBusy]=useState(false),[error,setError]=useState(""),[done,setDone]=useState("");
+ const config=feature.config;
+ async function submit(event){
+  event.preventDefault();setBusy(true);setError("");
+  try{
+   const{review:saved}=await api(review?`/reviews/${review.id}`:"/reviews",{method:review?"PUT":"POST",body:JSON.stringify({
+    ...(review?{}:{orderId,productId:product.id}),
+    ...(config.allowRatings?{rating}:{}),
+    ...(config.allowComments?{comment}:{}),
+   })});
+   onSubmitted(saved);setDone(review?"reviewSaved":"reviewSubmitted");
+  }catch(e){setError(localizeApiError(e,t))}
+  finally{setBusy(false)}
+ }
+ async function removeReview(){
+  if(busy||!window.confirm(t("features.deleteReviewConfirm")))return;
+  setBusy(true);setError("");
+  try{await api(`/reviews/${review.id}`,{method:"DELETE"});onDeleted(review.id)}
+  catch(e){setError(localizeApiError(e,t))}
+  finally{setBusy(false)}
+ }
+ if(done)return <p className="success-message" role="status">{t(`features.${done}`)}</p>;
+ if(review&&!config.allowEdit)return <article className="order-review-form">
+  <h3>{t("features.reviewProduct",{name:product.name})}</h3>
+  <p>{t(`features.reviewStatus.${review.status}`)}{review.rating?` · ${t("features.stars",{count:formatNumber(review.rating)})}`:""}</p>
+  {review.comment&&<p dir="auto">{review.comment}</p>}
+  {config.allowDelete&&<button type="button" className="button button--quiet button--compact" disabled={busy} onClick={removeReview}>{t("features.deleteReview")}</button>}
+  {error&&<p className="error" role="alert">{error}</p>}
+ </article>;
+ return <form className="order-review-form" onSubmit={submit}>
+  <h3>{t("features.reviewProduct",{name:product.name})}</h3>
+  {review&&<p>{t(`features.reviewStatus.${review.status}`)}</p>}
+  {config.allowRatings&&<label>{t("features.rating")}<select value={rating} onChange={event=>setRating(Number(event.target.value))}>{[5,4,3,2,1].map(value=><option value={value} key={value}>{t("features.stars",{count:formatNumber(value)})}</option>)}</select></label>}
+  {config.allowComments&&<label>{t("features.reviewComment")}<textarea minLength={config.minimumCommentLength} maxLength={config.maximumCommentLength} value={comment} onChange={event=>setComment(event.target.value)}/></label>}
+  {error&&<p className="error" role="alert">{error}</p>}
+  <div className="form-actions"><button className="button button--outline button--compact" disabled={busy}>{busy?t("features.submittingReview"):t(review?"features.saveReview":"features.submitReview")}</button>{review&&config.allowDelete&&<button type="button" className="button button--quiet button--compact" disabled={busy} onClick={removeReview}>{t("features.deleteReview")}</button>}</div>
+ </form>
 }
 function Manage({u}){
  const{t}=useTranslation();
@@ -608,6 +808,19 @@ function StatusBadge({status}){
  const{t}=useTranslation();
  const normalized=status.toLowerCase().replaceAll("_","-");
  return <span className={`status-badge status-badge--${normalized}`} aria-live="polite">{localizedStatus(status,t)}</span>
+}
+function OrderTimeline({order,feature,locale}){
+ const{t}=useTranslation();
+ const history=order.statusHistory?.length?order.statusHistory:[{status:order.status,createdAt:order.updatedAt||order.createdAt,isBaseline:true}];
+ const visible=history.filter(item=>feature.config.statuses.find(status=>status.code===item.status)?.visible);
+ return <ol className="order-status-timeline" aria-label={t("features.orderTimeline")}>{visible.map((item,index)=>{
+  const config=feature.config.statuses.find(status=>status.code===item.status);
+  return <li className={index===visible.length-1?"is-current":""} key={`${item.status}-${item.createdAt}`}>
+   <span className={`status-badge status-badge--${item.status.toLowerCase().replaceAll("_","-")}`}>{locale==="ar"?config?.nameAr:config?.nameEn}</span>
+   {item.isBaseline&&<small>{t("features.historyBaseline")}</small>}
+   <time dateTime={item.createdAt}>{new Date(item.createdAt).toLocaleString(locale==="ar"?"ar-EG":"en-EG")}</time>
+  </li>
+ })}</ol>
 }
 function Dashboard({u}){
  const{t}=useTranslation();

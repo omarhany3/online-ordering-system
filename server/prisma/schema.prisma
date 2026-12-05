@@ -45,10 +45,42 @@ enum CouponDiscountType {
   FIXED_AMOUNT
 }
 
+enum OptionGroupKind {
+  VARIANT
+  CUSTOMIZATION
+}
+
+enum OptionGroupScope {
+  ALL_PRODUCTS
+  SELECTED_PRODUCTS
+  SELECTED_CATEGORIES
+}
+
+enum OptionSelectionType {
+  SINGLE
+  MULTIPLE
+}
+
+enum ReviewStatus {
+  PENDING
+  PUBLISHED
+  REJECTED
+  HIDDEN
+}
+
+enum LoyaltyTransactionKind {
+  EARN
+  REDEEM
+  REVERSAL
+  ADJUSTMENT
+  REFUND
+}
+
 enum PaymobWebhookState {
   PENDING
   SUCCESS
   FAILURE
+  REFUNDED
 }
 
 model DeliveryZone {
@@ -80,40 +112,48 @@ model Coupon {
 }
 
 model User {
-  id            String         @id @default(uuid())
-  name          String
-  email         String         @unique
-  passwordHash  String
-  role          Role           @default(CUSTOMER)
-  phone         String?
-  createdAt     DateTime       @default(now())
-  addresses     Address[]
-  orders        Order[]
-  notifications Notification[]
-  refreshTokens RefreshToken[]
+  id                  String               @id @default(uuid())
+  name                String
+  email               String               @unique
+  passwordHash        String
+  role                Role                 @default(CUSTOMER)
+  phone               String?
+  createdAt           DateTime             @default(now())
+  addresses           Address[]
+  orders              Order[]
+  notifications       Notification[]
+  refreshTokens       RefreshToken[]
+  favorites           Favorite[]
+  reviews             ProductReview[]
+  loyaltyTransactions LoyaltyTransaction[]
+  orderStatusChanges  OrderStatusHistory[] @relation("OrderStatusActor")
 }
 
 model Category {
-  id       String    @id @default(uuid())
-  name     String    @unique
-  slug     String    @unique
-  products Product[]
+  id                     String                @id @default(uuid())
+  name                   String                @unique
+  slug                   String                @unique
+  products               Product[]
+  optionGroupAssignments OptionGroupCategory[]
 }
 
 model Product {
-  id               String         @id @default(uuid())
-  name             String
-  description      String?
-  price            Decimal        @db.Decimal(10, 2)
-  imageUrl         String?
-  available        Boolean        @default(true)
-  stock            Int            @default(100)
-  inventoryMode    InventoryMode  @default(TRACK_STOCK)
-  categoryId       String
-  category         Category       @relation(fields: [categoryId], references: [id])
-  orderItems       OrderItem[]
-  addonAssignments ProductAddon[]
-  createdAt        DateTime       @default(now())
+  id                     String               @id @default(uuid())
+  name                   String
+  description            String?
+  price                  Decimal              @db.Decimal(10, 2)
+  imageUrl               String?
+  available              Boolean              @default(true)
+  stock                  Int                  @default(100)
+  inventoryMode          InventoryMode        @default(TRACK_STOCK)
+  categoryId             String
+  category               Category             @relation(fields: [categoryId], references: [id])
+  orderItems             OrderItem[]
+  addonAssignments       ProductAddon[]
+  optionGroupAssignments OptionGroupProduct[]
+  favorites              Favorite[]
+  reviews                ProductReview[]
+  createdAt              DateTime             @default(now())
 
   @@index([categoryId, available])
   @@index([name])
@@ -141,6 +181,77 @@ model AddonSettings {
   updatedAt DateTime @updatedAt
 }
 
+model FeatureSetting {
+  key           String   @id
+  enabled       Boolean  @default(false)
+  titleEn       String
+  titleAr       String
+  descriptionEn String
+  descriptionAr String
+  config        Json     @default("{}")
+  updatedAt     DateTime @updatedAt
+}
+
+model ProductOptionGroup {
+  id                  String                @id @default(uuid())
+  kind                OptionGroupKind
+  nameEn              String
+  nameAr              String
+  descriptionEn       String?
+  descriptionAr       String?
+  selectionType       OptionSelectionType   @default(SINGLE)
+  scope               OptionGroupScope      @default(ALL_PRODUCTS)
+  required            Boolean               @default(false)
+  minSelections       Int                   @default(0)
+  maxSelections       Int                   @default(1)
+  displayOrder        Int                   @default(0)
+  active              Boolean               @default(true)
+  options             ProductOption[]
+  productAssignments  OptionGroupProduct[]
+  categoryAssignments OptionGroupCategory[]
+  createdAt           DateTime              @default(now())
+  updatedAt           DateTime              @updatedAt
+
+  @@index([kind, active, displayOrder])
+}
+
+model ProductOption {
+  id           String                    @id @default(uuid())
+  groupId      String
+  nameEn       String
+  nameAr       String
+  price        Decimal                   @default(0) @db.Decimal(10, 2)
+  isDefault    Boolean                   @default(false)
+  active       Boolean                   @default(true)
+  displayOrder Int                       @default(0)
+  group        ProductOptionGroup        @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  snapshots    OrderItemOptionSnapshot[]
+  createdAt    DateTime                  @default(now())
+  updatedAt    DateTime                  @updatedAt
+
+  @@index([groupId, active, displayOrder])
+}
+
+model OptionGroupProduct {
+  groupId   String
+  productId String
+  group     ProductOptionGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  product   Product            @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@id([groupId, productId])
+  @@index([productId])
+}
+
+model OptionGroupCategory {
+  groupId    String
+  categoryId String
+  group      ProductOptionGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  category   Category           @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+
+  @@id([groupId, categoryId])
+  @@index([categoryId])
+}
+
 model ProductAddon {
   productId String
   addonId   String
@@ -162,45 +273,52 @@ model Address {
 }
 
 model Order {
-  id                  String        @id @default(uuid())
-  orderNumber         String        @unique
-  userId              String
-  addressId           String?
-  deliveryZoneId      String?
-  status              OrderStatus   @default(PENDING)
-  subtotal            Decimal       @db.Decimal(10, 2)
-  deliveryFee         Decimal       @db.Decimal(10, 2)
-  discountAmount      Decimal       @default(0) @db.Decimal(10, 2)
-  total               Decimal       @db.Decimal(10, 2)
-  paymentMethod       PaymentMethod
-  notes               String?
-  couponId            String?
-  couponCode          String?
-  couponUsageReleased Boolean       @default(false)
-  user                User          @relation(fields: [userId], references: [id])
-  address             Address?      @relation(fields: [addressId], references: [id])
-  deliveryZone        DeliveryZone? @relation(fields: [deliveryZoneId], references: [id], onDelete: SetNull)
-  coupon              Coupon?       @relation(fields: [couponId], references: [id], onDelete: SetNull)
-  items               OrderItem[]
-  payment             Payment?
-  createdAt           DateTime      @default(now())
-  updatedAt           DateTime      @updatedAt
+  id                    String               @id @default(uuid())
+  orderNumber           String               @unique
+  userId                String
+  addressId             String?
+  deliveryZoneId        String?
+  status                OrderStatus          @default(PENDING)
+  subtotal              Decimal              @db.Decimal(10, 2)
+  deliveryFee           Decimal              @db.Decimal(10, 2)
+  discountAmount        Decimal              @default(0) @db.Decimal(10, 2)
+  total                 Decimal              @db.Decimal(10, 2)
+  paymentMethod         PaymentMethod
+  notes                 String?
+  couponId              String?
+  couponCode            String?
+  couponUsageReleased   Boolean              @default(false)
+  loyaltyDiscountAmount Decimal              @default(0) @db.Decimal(10, 2)
+  loyaltyPointsRedeemed Int                  @default(0)
+  user                  User                 @relation(fields: [userId], references: [id])
+  address               Address?             @relation(fields: [addressId], references: [id])
+  deliveryZone          DeliveryZone?        @relation(fields: [deliveryZoneId], references: [id], onDelete: SetNull)
+  coupon                Coupon?              @relation(fields: [couponId], references: [id], onDelete: SetNull)
+  items                 OrderItem[]
+  payment               Payment?
+  statusHistory         OrderStatusHistory[]
+  loyaltyTransactions   LoyaltyTransaction[]
+  reviews               ProductReview[]
+  createdAt             DateTime             @default(now())
+  updatedAt             DateTime             @updatedAt
 
   @@index([userId, createdAt])
   @@index([status, createdAt])
 }
 
 model OrderItem {
-  id            String           @id @default(uuid())
-  orderId       String
-  productId     String
-  quantity      Int
-  unitPrice     Decimal          @db.Decimal(10, 2)
-  lineTotal     Decimal          @db.Decimal(10, 2)
-  stockDeducted Boolean          @default(false)
-  order         Order            @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  product       Product          @relation(fields: [productId], references: [id])
-  addons        OrderItemAddon[]
+  id                 String                    @id @default(uuid())
+  orderId            String
+  productId          String
+  quantity           Int
+  unitPrice          Decimal                   @db.Decimal(10, 2)
+  lineTotal          Decimal                   @db.Decimal(10, 2)
+  stockDeducted      Boolean                   @default(false)
+  order              Order                     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product            Product                   @relation(fields: [productId], references: [id])
+  addons             OrderItemAddon[]
+  optionSnapshots    OrderItemOptionSnapshot[]
+  customizationNotes String?                   @db.Text
 }
 
 model OrderItemAddon {
@@ -214,6 +332,87 @@ model OrderItemAddon {
 
   @@index([orderItemId])
   @@index([addonId])
+}
+
+model OrderItemOptionSnapshot {
+  id           String          @id @default(uuid())
+  orderItemId  String
+  optionId     String?
+  kind         OptionGroupKind
+  groupNameEn  String
+  groupNameAr  String
+  optionNameEn String
+  optionNameAr String
+  price        Decimal         @db.Decimal(10, 2)
+  orderItem    OrderItem       @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
+  option       ProductOption?  @relation(fields: [optionId], references: [id], onDelete: SetNull)
+
+  @@index([orderItemId])
+  @@index([optionId])
+}
+
+model OrderStatusHistory {
+  id        String      @id @default(uuid())
+  orderId   String
+  actorId   String?
+  status    OrderStatus
+  actorRole Role?
+  isBaseline Boolean     @default(false)
+  order     Order       @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  actor     User?       @relation("OrderStatusActor", fields: [actorId], references: [id], onDelete: SetNull)
+  createdAt DateTime    @default(now())
+
+  @@index([orderId, createdAt])
+  @@index([actorId, createdAt])
+}
+
+model Favorite {
+  userId    String
+  productId String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  product   Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@id([userId, productId])
+  @@index([productId, createdAt])
+}
+
+model ProductReview {
+  id            String       @id @default(uuid())
+  userId        String
+  productId     String
+  orderId       String
+  rating        Int?
+  comment       String?      @db.Text
+  status        ReviewStatus @default(PENDING)
+  adminResponse String?      @db.Text
+  user          User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  product       Product      @relation(fields: [productId], references: [id], onDelete: Cascade)
+  order         Order        @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  @@unique([orderId, productId, userId])
+  @@index([productId, status, createdAt])
+  @@index([userId, createdAt])
+}
+
+model LoyaltyTransaction {
+  id        String                 @id @default(uuid())
+  userId    String
+  orderId   String?
+  kind      LoyaltyTransactionKind
+  points    Int
+  amount    Decimal?               @db.Decimal(10, 2)
+  reason    String?
+  expiresAt DateTime?
+  user      User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  order     Order?                 @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  createdAt DateTime               @default(now())
+
+  @@unique([orderId, kind])
+  @@index([userId, createdAt])
+  @@index([userId, expiresAt])
 }
 
 model Payment {
