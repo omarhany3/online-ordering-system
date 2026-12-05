@@ -1,0 +1,113 @@
+process.env.JWT_ACCESS_SECRET="test-secret";process.env.JWT_REFRESH_SECRET="test-refresh";
+process.env.TRUST_PROXY_HOPS="1";
+process.env.PAYMOB_SECRET_KEY="sk_test_unit";
+process.env.PAYMOB_PUBLIC_KEY="pk_test_unit";
+process.env.PAYMOB_INTEGRATION_ID="123456";
+process.env.PAYMOB_HMAC_SECRET="unit-test-hmac-secret";
+process.env.PAYMOB_NOTIFICATION_URL="https://payments.example.test/api/v1/paymob/webhook";
+const test=require("node:test"),assert=require("node:assert/strict"),request=require("supertest"),app=require("../src/app"),{sign}=require("../src/auth");
+const bearer=role=>`Bearer ${sign({id:`test-${role.toLowerCase()}`,role,email:`${role.toLowerCase()}@example.test`})}`;
+test("health returns status ok",async()=>{const r=await request(app).get("/api/health");assert.equal(r.status,200);assert.equal(r.body.status,"ok")});
+test("API accepts forwarded client IPs from its configured reverse proxy",async()=>{
+ const response=await request(app).get("/api/health").set("X-Forwarded-For","203.0.113.10");
+ assert.equal(response.status,200);
+});
+test("contact form validates required fields before database access",async()=>{
+ const r=await request(app).post("/api/v1/contact").send({name:"A",email:"bad",subject:"Hi",message:"Too short"});
+ assert.equal(r.status,400);
+ assert.equal(r.body.message,"Validation failed");
+});
+test("contact form rejects unexpected fields",async()=>{
+ const r=await request(app).post("/api/v1/contact").send({name:"Alex Morgan",email:"alex@example.com",subject:"Order question",message:"I have a question about my order.",role:"ADMIN"});
+ assert.equal(r.status,400);
+ assert.equal(r.body.message,"Validation failed");
+});
+test("unknown route returns 404",async()=>assert.equal((await request(app).get("/bad")).status,404));
+test("orders requires authentication",async()=>assert.equal((await request(app).get("/api/v1/orders/mine")).status,401));
+test("cash and card order creation both require a phone number before database access",async()=>{
+ const order={
+  items:[{productId:"8f12450c-b269-4a2c-b44a-968caa1a22d1",quantity:1}],
+  deliveryZoneId:"8f12450c-b269-4a2c-b44a-968caa1a22d1",
+  address:{street:"10 Test Street",city:"Cairo"},
+ };
+ for(const paymentMethod of ["CASH","CARD"]){
+  const response=await request(app).post("/api/v1/orders")
+   .set("Authorization",bearer("CUSTOMER"))
+   .send({...order,paymentMethod});
+  assert.equal(response.status,400);
+  assert.equal(response.body.message,"Validation failed");
+  assert.ok(response.body.errors.some(issue=>issue.path.includes("phoneNumber")));
+ }
+});
+test("staff orders requires authentication",async()=>assert.equal((await request(app).get("/api/v1/orders")).status,401));
+test("admin dashboard requires authentication",async()=>assert.equal((await request(app).get("/api/v1/dashboard/summary")).status,401));
+test("notifications requires authentication",async()=>assert.equal((await request(app).get("/api/v1/notifications")).status,401));
+test("product admin route requires authentication",async()=>assert.equal((await request(app).post("/api/v1/products").send({})).status,401));
+test("category admin route requires authentication",async()=>assert.equal((await request(app).post("/api/v1/categories").send({})).status,401));
+test("delivery area and coupon admin routes require authentication",async()=>{
+ assert.equal((await request(app).post("/api/v1/delivery-zones").send({})).status,401);
+ assert.equal((await request(app).post("/api/v1/coupons").send({})).status,401);
+});
+test("order creation requires authentication",async()=>assert.equal((await request(app).post("/api/v1/orders").send({})).status,401));
+test("public Paymob webhook rejects an invalid signature",async()=>{
+ const response=await request(app).post("/api/v1/paymob/webhook?hmac=invalid").send({obj:{}});
+ assert.equal(response.status,401);
+ assert.equal(response.body.message,"Invalid Paymob webhook signature");
+});
+test("card checkout rejects an unconfigured Paymob test environment before creating an order",async()=>{
+ const secret=process.env.PAYMOB_SECRET_KEY;
+ delete process.env.PAYMOB_SECRET_KEY;
+ try{
+  const response=await request(app).post("/api/v1/orders").set("Authorization",bearer("CUSTOMER")).send({
+   items:[{productId:"8f12450c-b269-4a2c-b44a-968caa1a22d1",quantity:1}],
+   deliveryZoneId:"8f12450c-b269-4a2c-b44a-968caa1a22d1",
+   address:{street:"10 Test Street",city:"Cairo"},
+   paymentMethod:"CARD",
+   phoneNumber:"+201000000000",
+  });
+  assert.equal(response.status,503);
+  assert.equal(response.body.message,"Paymob test checkout is not configured.");
+ }finally{process.env.PAYMOB_SECRET_KEY=secret}
+});
+test("upload-like protected resources are not public",async()=>assert.equal((await request(app).patch("/api/v1/orders/x/status").send({status:"READY"})).status,401));
+test("login validates email",async()=>assert.equal((await request(app).post("/api/v1/auth/login").send({email:"bad",password:"x"})).status,400));
+test("register validates password length",async()=>assert.equal((await request(app).post("/api/v1/auth/register").send({name:"A User",email:"a@example.com",password:"123"})).status,400));
+test("logout endpoint returns success",async()=>assert.equal((await request(app).post("/api/v1/auth/logout").send({})).status,200));
+test("refresh requires a stored token",async()=>assert.equal((await request(app).post("/api/v1/auth/refresh").send({})).status,400));
+test("refresh rejects an invalid token before database access",async()=>assert.equal((await request(app).post("/api/v1/auth/refresh").send({refreshToken:"invalid"})).status,401));
+test("malformed authorization headers are rejected",async()=>assert.equal((await request(app).get("/api/v1/orders/mine").set("Authorization","Bearer bad token")).status,401));
+test("customers cannot create products",async()=>assert.equal((await request(app).post("/api/v1/products").set("Authorization",bearer("CUSTOMER")).send({})).status,403));
+test("customers cannot create categories",async()=>assert.equal((await request(app).post("/api/v1/categories").set("Authorization",bearer("CUSTOMER")).send({})).status,403));
+test("customers cannot create delivery areas or coupons",async()=>{
+ assert.equal((await request(app).post("/api/v1/delivery-zones").set("Authorization",bearer("CUSTOMER")).send({})).status,403);
+ assert.equal((await request(app).post("/api/v1/coupons").set("Authorization",bearer("CUSTOMER")).send({})).status,403);
+});
+test("staff cannot access the administrator dashboard",async()=>assert.equal((await request(app).get("/api/v1/dashboard/summary").set("Authorization",bearer("STAFF"))).status,403));
+test("administrator product input rejects missing fields before database access",async()=>assert.equal((await request(app).post("/api/v1/products").set("Authorization",bearer("ADMIN")).send({})).status,400));
+test("administrator product input rejects invalid inventory modes and negative stock",async()=>{
+ const base={name:"Test item",price:10,categoryId:"8f12450c-b269-4a2c-b44a-968caa1a22d1"};
+ const invalid=[{...base,inventoryMode:"UNLIMITED"},{...base,inventoryMode:"TRACK_STOCK",stock:-1}];
+ for(const body of invalid)assert.equal((await request(app).post("/api/v1/products").set("Authorization",bearer("ADMIN")).send(body)).status,400);
+});
+test("administrator category input rejects malformed slugs",async()=>assert.equal((await request(app).post("/api/v1/categories").set("Authorization",bearer("ADMIN")).send({name:"Main Course",slug:"Main Course"})).status,400));
+test("delivery area input rejects negative fees before database access",async()=>{
+ const response=await request(app).post("/api/v1/delivery-zones").set("Authorization",bearer("ADMIN")).send({
+  name:"Test area",threshold:500,feeBelowThreshold:-1,feeAtOrAboveThreshold:0,
+ });
+ assert.equal(response.status,400);
+});
+test("coupon input rejects excessive percentages and expired validity dates before database access",async()=>{
+ const endpoint=()=>request(app).post("/api/v1/coupons").set("Authorization",bearer("ADMIN"));
+ const base={code:"SAVE2026",discountType:"PERCENTAGE",expiresAt:new Date(Date.now()+86400000).toISOString(),maxUses:null};
+ assert.equal((await endpoint().send({...base,discountValue:101})).status,400);
+ assert.equal((await endpoint().send({...base,code:"OLD2026",discountValue:10,expiresAt:new Date(Date.now()-86400000).toISOString()})).status,400);
+});
+test("administrator product updates reject invalid IDs",async()=>assert.equal((await request(app).patch("/api/v1/products/not-a-uuid").set("Authorization",bearer("ADMIN")).send({available:false})).status,400));
+test("public product details reject invalid IDs",async()=>assert.equal((await request(app).get("/api/v1/products/not-a-uuid")).status,400));
+test("product listing validates pagination and category filters",async()=>{
+ assert.equal((await request(app).get("/api/v1/products?page=abc")).status,400);
+ assert.equal((await request(app).get("/api/v1/products?categoryId=not-a-uuid")).status,400);
+});
+test("staff order listing validates status filters before database access",async()=>assert.equal((await request(app).get("/api/v1/orders?status=UNKNOWN").set("Authorization",bearer("STAFF"))).status,400));
+test("checkout rejects an empty cart before database access",async()=>assert.equal((await request(app).post("/api/v1/orders").set("Authorization",bearer("CUSTOMER")).send({items:[],address:{street:"10 Test Street",city:"Cairo"},paymentMethod:"CASH"})).status,400));
+test("order quote validates empty carts before database access",async()=>assert.equal((await request(app).post("/api/v1/orders/quote").send({items:[]})).status,400));

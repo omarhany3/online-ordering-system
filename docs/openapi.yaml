@@ -1,0 +1,755 @@
+openapi: 3.0.3
+info:
+  title: Fork & Flame Ordering API
+  version: 1.0.0
+  description: REST API for one restaurant. Card payments use Paymob Unified Checkout in TEST MODE only and require a verified HTTPS webhook. Live credentials are rejected. If PostgreSQL cannot initialize, database-backed operations return 503.
+servers:
+  - url: http://localhost:5000
+tags:
+  - name: Health
+  - name: Authentication
+  - name: Contact
+  - name: Menu
+  - name: Orders
+  - name: Paymob
+  - name: Notifications
+  - name: Administration
+paths:
+  /api/health:
+    get:
+      tags: [Health]
+      summary: Check API availability
+      responses:
+        "200":
+          description: API is responding
+  /api/v1/contact:
+    post:
+      tags: [Contact]
+      summary: Submit a contact message
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, email, subject, message]
+              properties:
+                name: { type: string, minLength: 2, maxLength: 100 }
+                email: { type: string, format: email, maxLength: 254 }
+                subject: { type: string, minLength: 3, maxLength: 160 }
+                message: { type: string, minLength: 10, maxLength: 5000 }
+      responses:
+        "201":
+          description: Message stored successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message]
+                properties:
+                  message: { type: string }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "429": { description: Contact submission rate limit exceeded }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+  /api/v1/auth/register:
+    post:
+      tags: [Authentication]
+      summary: Register a customer account
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, email, password]
+              properties:
+                name: { type: string, minLength: 2 }
+                email: { type: string, format: email }
+                password: { type: string, minLength: 8 }
+      responses:
+        "201":
+          description: Customer registered and signed in
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TokenResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+  /api/v1/auth/login:
+    post:
+      tags: [Authentication]
+      summary: Sign in
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string }
+      responses:
+        "200":
+          description: User and access/refresh tokens
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TokenResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+  /api/v1/auth/refresh:
+    post:
+      tags: [Authentication]
+      summary: Rotate a refresh token and issue new tokens
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refreshToken]
+              properties:
+                refreshToken: { type: string }
+      responses:
+        "200":
+          description: Rotated tokens
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TokenResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+  /api/v1/auth/logout:
+    post:
+      tags: [Authentication]
+      summary: Revoke the supplied refresh token
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                refreshToken: { type: string }
+      responses:
+        "200": { description: Logged out }
+  /api/v1/auth/me:
+    get:
+      tags: [Authentication]
+      summary: Get the authenticated user's public profile
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200":
+          description: Public user profile
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UserResponse" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /api/v1/categories:
+    get:
+      tags: [Menu]
+      summary: List menu categories
+      responses:
+        "200":
+          description: Categories ordered by name
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CategoryList" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+    post:
+      tags: [Administration]
+      summary: Create a category (ADMIN)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, slug]
+              properties:
+                name: { type: string, minLength: 2, maxLength: 120 }
+                slug: { type: string, pattern: "^[a-z0-9]+(?:-[a-z0-9]+)*$" }
+      responses:
+        "201":
+          description: Category created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CategoryResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/categories/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    patch:
+      tags: [Administration]
+      summary: Update a category (ADMIN)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              properties:
+                name: { type: string, minLength: 2, maxLength: 120 }
+                slug: { type: string, maxLength: 120 }
+      responses:
+        "200":
+          description: Updated category
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CategoryResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    delete:
+      tags: [Administration]
+      summary: Delete a category if it has no products (ADMIN)
+      security: [{ bearerAuth: [] }]
+      responses:
+        "204": { description: Category deleted }
+        "409": { description: Category still has products }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/products:
+    get:
+      tags: [Menu]
+      summary: Search and paginate available products
+      parameters:
+        - in: query
+          name: page
+          schema: { type: integer, minimum: 1 }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 50 }
+        - in: query
+          name: search
+          schema: { type: string }
+        - in: query
+          name: categoryId
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Product page and pagination metadata
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProductPage" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+    post:
+      tags: [Administration]
+      summary: Create a product (ADMIN)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, price, categoryId]
+              properties:
+                name: { type: string, minLength: 2, maxLength: 120 }
+                description: { type: string, maxLength: 2000 }
+                price: { type: number, exclusiveMinimum: 0, maximum: 99999999.99 }
+                categoryId: { type: string, format: uuid }
+                imageUrl: { type: string, format: uri }
+                stock: { type: integer, minimum: 0, default: 100 }
+      responses:
+        "201":
+          description: Product created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProductResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/products/all:
+    get:
+      tags: [Administration]
+      summary: List all products, including unavailable products (ADMIN or STAFF)
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200":
+          description: Products with category information
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProductList" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/products/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [Menu]
+      summary: Get an available product and its category
+      responses:
+        "200":
+          description: Product details
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProductResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { description: Product not found or unavailable }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+    patch:
+      tags: [Administration]
+      summary: Update a product (ADMIN)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              properties:
+                name: { type: string, minLength: 2, maxLength: 120 }
+                price: { type: number, exclusiveMinimum: 0, maximum: 99999999.99 }
+                available: { type: boolean }
+                stock: { type: integer, minimum: 0 }
+                description: { type: string, maxLength: 2000 }
+                imageUrl: { type: string, format: uri, nullable: true }
+      responses:
+        "200":
+          description: Updated product
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProductResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    delete:
+      tags: [Administration]
+      summary: Hide a product from the public menu (ADMIN)
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200":
+          description: Product disabled
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message: { type: string }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/orders:
+    get:
+      tags: [Orders]
+      summary: List orders (ADMIN or STAFF)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: query
+          name: page
+          schema: { type: integer, minimum: 1 }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 50 }
+        - in: query
+          name: status
+          schema: { $ref: "#/components/schemas/OrderStatus" }
+      responses:
+        "200":
+          description: Orders with customer and line-item details and pagination
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OrderPage" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [Orders]
+      summary: Place an order (CUSTOMER)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items, address, paymentMethod]
+              properties:
+                items:
+                  type: array
+                  minItems: 1
+                  maxItems: 100
+                  items:
+                    type: object
+                    required: [productId, quantity]
+                    properties:
+                      productId: { type: string, format: uuid }
+                      quantity: { type: integer, minimum: 1, maximum: 30 }
+                address:
+                  type: object
+                  required: [street, city]
+                  properties:
+                    street: { type: string, minLength: 4, maxLength: 300 }
+                    city: { type: string, minLength: 2, maxLength: 120 }
+                paymentMethod: { type: string, enum: [CASH, CARD] }
+                phoneNumber: { type: string, minLength: 7, maxLength: 32, description: Required when paymentMethod is CARD }
+                notes: { type: string, maxLength: 1000 }
+      responses:
+        "201":
+          description: Order created; price and stock are computed by the server
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OrderResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { description: Product not found }
+        "409": { description: Stock conflict or unavailable product }
+  /api/v1/orders/mine:
+    get:
+      tags: [Orders]
+      summary: List the authenticated customer's orders
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200":
+          description: The customer's orders and associated records
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OrderList" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/orders/{id}/paymob-intention:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      tags: [Paymob]
+      summary: Create or resume a Paymob test checkout (CUSTOMER)
+      description: Creates an intention using the stored order total. Returns only the hosted checkout URL; Paymob secret and HMAC keys remain server-side.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [phoneNumber]
+              properties:
+                phoneNumber: { type: string, minLength: 7, maxLength: 32 }
+      responses:
+        "200":
+          description: Hosted Paymob Unified Checkout URL
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [checkoutUrl]
+                properties:
+                  checkoutUrl: { type: string, format: uri }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { description: Order not found }
+        "409": { description: Order is not awaiting payment }
+        "503": { description: Paymob test-mode configuration is unavailable }
+  /api/v1/paymob/webhook:
+    post:
+      tags: [Paymob]
+      summary: Receive a Paymob transaction notification
+      description: Public callback. The API verifies Paymob's SHA-512 HMAC before processing and safely ignores duplicate transaction events. Configure a public HTTPS URL in PAYMOB_NOTIFICATION_URL.
+      parameters:
+        - in: query
+          name: hmac
+          required: true
+          schema: { type: string, minLength: 128, maxLength: 128 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [obj]
+              properties:
+                obj: { type: object, additionalProperties: true }
+      responses:
+        "200":
+          description: Verified notification was handled or safely ignored
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [received, status]
+                properties:
+                  received: { type: boolean, enum: [true] }
+                  status: { type: string, enum: [paid, failed, pending, duplicate, ignored] }
+        "401": { description: Invalid Paymob HMAC signature }
+        "503": { description: Paymob test-mode configuration is unavailable }
+  /api/v1/orders/{id}/status:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    patch:
+      tags: [Orders]
+      summary: Advance an order or cancel an eligible order
+      description: Customers may cancel only their own PENDING or CONFIRMED orders. ADMIN and STAFF may apply valid workflow transitions.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { $ref: "#/components/schemas/OrderStatus" }
+      responses:
+        "200":
+          description: Updated order
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OrderResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { description: Order not found }
+        "409": { description: Invalid transition or concurrent change }
+  /api/v1/notifications:
+    get:
+      tags: [Notifications]
+      summary: List notifications for the authenticated user
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200":
+          description: Recent user notifications
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NotificationList" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /api/v1/notifications/{id}/read:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    patch:
+      tags: [Notifications]
+      summary: Mark the authenticated user's notification as read
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200":
+          description: Number of owned records updated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  updated: { type: integer }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /api/v1/dashboard/summary:
+    get:
+      tags: [Administration]
+      summary: Get dashboard totals and recent orders (ADMIN)
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200":
+          description: Aggregate order, customer, product and revenue statistics
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DashboardResponse" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    Id:
+      in: path
+      name: id
+      required: true
+      schema: { type: string, format: uuid }
+  schemas:
+    User:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        email: { type: string, format: email }
+        role: { type: string, enum: [ADMIN, STAFF, CUSTOMER] }
+    TokenResponse:
+      type: object
+      required: [user, accessToken, refreshToken]
+      properties:
+        user: { $ref: "#/components/schemas/User" }
+        accessToken: { type: string }
+        refreshToken: { type: string }
+    UserResponse:
+      type: object
+      properties:
+        user: { $ref: "#/components/schemas/User" }
+    Category:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        slug: { type: string }
+    CategoryList:
+      type: object
+      properties:
+        categories:
+          type: array
+          items: { $ref: "#/components/schemas/Category" }
+    CategoryResponse:
+      type: object
+      properties:
+        category: { $ref: "#/components/schemas/Category" }
+    Product:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        description: { type: string, nullable: true }
+        price: { type: number }
+        imageUrl: { type: string, nullable: true }
+        available: { type: boolean }
+        stock: { type: integer }
+        category: { $ref: "#/components/schemas/Category" }
+    ProductResponse:
+      type: object
+      properties:
+        product: { $ref: "#/components/schemas/Product" }
+    ProductList:
+      type: object
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/Product" }
+    Pagination:
+      type: object
+      properties:
+        page: { type: integer }
+        limit: { type: integer }
+        total: { type: integer }
+        pages: { type: integer }
+    ProductPage:
+      allOf:
+        - $ref: "#/components/schemas/ProductList"
+        - type: object
+          properties:
+            pagination: { $ref: "#/components/schemas/Pagination" }
+    OrderItem:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        quantity: { type: integer }
+        unitPrice: { type: number }
+        lineTotal: { type: number }
+        product: { $ref: "#/components/schemas/Product" }
+    Order:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        orderNumber: { type: string }
+        status: { $ref: "#/components/schemas/OrderStatus" }
+        subtotal: { type: number }
+        deliveryFee: { type: number }
+        total: { type: number }
+        paymentMethod: { type: string, enum: [CASH, CARD] }
+        payment: { $ref: "#/components/schemas/PaymentSummary" }
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/OrderItem" }
+    PaymentSummary:
+      type: object
+      properties:
+        method: { type: string, enum: [CASH, CARD] }
+        status: { type: string, enum: [PENDING, PAID, FAILED, REFUNDED] }
+        amount: { type: number }
+    OrderResponse:
+      type: object
+      properties:
+        order: { $ref: "#/components/schemas/Order" }
+    OrderList:
+      type: object
+      properties:
+        orders:
+          type: array
+          items: { $ref: "#/components/schemas/Order" }
+    OrderPage:
+      allOf:
+        - $ref: "#/components/schemas/OrderList"
+        - type: object
+          properties:
+            pagination: { $ref: "#/components/schemas/Pagination" }
+    Notification:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string }
+        message: { type: string }
+        read: { type: boolean }
+    NotificationList:
+      type: object
+      properties:
+        notifications:
+          type: array
+          items: { $ref: "#/components/schemas/Notification" }
+    DashboardResponse:
+      type: object
+      properties:
+        summary:
+          type: object
+          properties:
+            totalOrders: { type: integer }
+            customers: { type: integer }
+            activeProducts: { type: integer }
+            revenue: { type: number }
+            ordersByStatus:
+              type: array
+              items:
+                type: object
+                properties:
+                  status: { $ref: "#/components/schemas/OrderStatus" }
+                  count: { type: integer }
+            recentOrders:
+              type: array
+              items: { $ref: "#/components/schemas/Order" }
+    OrderStatus:
+      type: string
+      enum: [PENDING, CONFIRMED, PREPARING, READY, OUT_FOR_DELIVERY, DELIVERED, CANCELLED]
+    Error:
+      type: object
+      properties:
+        message: { type: string }
+    Unauthorized:
+      type: object
+      properties:
+        message: { type: string, example: Authentication required }
+    Forbidden:
+      type: object
+      properties:
+        message: { type: string, example: Forbidden }
+    BadRequest:
+      type: object
+      properties:
+        message: { type: string }
+  responses:
+    ServiceUnavailable:
+      description: Database is unavailable; verify PostgreSQL and DATABASE_URL
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              message:
+                type: string
+                example: Database unavailable. Start PostgreSQL and verify DATABASE_URL.
+    BadRequest:
+      description: Invalid request data
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Unauthorized:
+      description: Missing, invalid or expired authentication
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Unauthorized" }
+    Forbidden:
+      description: Authenticated user lacks the required role or ownership
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Forbidden" }

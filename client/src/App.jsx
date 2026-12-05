@@ -1,0 +1,573 @@
+import{lazy,memo,Suspense,useCallback,useEffect,useLayoutEffect,useRef,useState}from"react";
+import{Link,NavLink,Routes,Route,useLocation,useNavigate,useParams}from"react-router-dom";
+import{ArrowLeft,ArrowRight,ArrowUpRight,Check,ChevronDown,ClipboardList,Clock3,Languages,LayoutDashboard,LogOut,MapPin,Menu as MenuIcon,Minus,Package,Phone,Plus,Search,Send,Settings2,ShoppingBag,Trash2,Truck,UtensilsCrossed,Users,X}from"lucide-react";
+import{useTranslation}from"react-i18next";
+import{io}from"socket.io-client";
+import{api,user,save,clear,formatNumber,money,token}from"./api";
+import ScrollReveal from"./ScrollReveal";
+import{localizeApiError,localizeNotification,localizedStatus,setLocalizedValidity,clearLocalizedValidity}from"./translationUtils";
+const nextOrderStatuses={PENDING:["CONFIRMED","CANCELLED"],CONFIRMED:["PREPARING","CANCELLED"],PREPARING:["READY"],READY:["OUT_FOR_DELIVERY","DELIVERED"],OUT_FOR_DELIVERY:["DELIVERED"],DELIVERED:[],CANCELLED:[]};
+const productOrderLimit=product=>product.inventoryMode==="TRACK_STOCK"?Math.min(30,Number(product.availableStock??product.stock??0)):30;
+const productCanBeOrdered=product=>product.inventoryMode==="ALWAYS_AVAILABLE"||Number(product.availableStock??product.stock??0)>0;
+const loadAdminMenu=()=>import("./AdminMenu");
+const AdminMenu=lazy(loadAdminMenu);
+const AdminSettings=lazy(()=>import("./AdminSettings"));
+export default function App(){
+ const{t,i18n}=useTranslation();
+ const location=useLocation();
+ const[u,setU]=useState(user());
+ const[cart,setCart]=useState(()=>{
+  try{const saved=JSON.parse(localStorage.getItem("cart")||"[]");return Array.isArray(saved)?saved:[]}
+  catch{return[]}
+ });
+ const cartRef=useRef(cart);
+ useLayoutEffect(()=>{cartRef.current=cart},[cart]);
+ const[notice,setNotice]=useState(null);
+ const[mobileNavOpen,setMobileNavOpen]=useState(false);
+ const[languageOpen,setLanguageOpen]=useState(false);
+ const languageRef=useRef(null);
+ const nav=useNavigate();
+ useEffect(()=>{localStorage.setItem("cart",JSON.stringify(cart))},[cart]);
+ useEffect(()=>{const onExpired=()=>setU(null);window.addEventListener("session:expired",onExpired);return()=>window.removeEventListener("session:expired",onExpired)},[]);
+ useEffect(()=>{
+  const releaseTimers=new Map();
+  const onPointerDown=event=>{
+   if(event.pointerType==="mouse"&&event.button!==0)return;
+   if(!(event.target instanceof Element))return;
+   const target=event.target.closest("button:not(:disabled), a[href], [role='button']");
+   if(!target||target.matches(":disabled, [aria-disabled='true']"))return;
+   const previousTimer=releaseTimers.get(target);
+   if(previousTimer)window.clearTimeout(previousTimer);
+   releaseTimers.delete(target);
+   target.classList.add("is-pressed");
+   const release=releaseEvent=>{
+    if(releaseEvent.pointerId!==event.pointerId)return;
+    document.removeEventListener("pointerup",release,true);
+    document.removeEventListener("pointercancel",release,true);
+    if(releaseEvent.type==="pointercancel"){
+     target.classList.remove("is-pressed");
+     return;
+    }
+    releaseTimers.set(target,window.setTimeout(()=>{
+     target.classList.remove("is-pressed");
+     releaseTimers.delete(target);
+    },70));
+   };
+   document.addEventListener("pointerup",release,true);
+   document.addEventListener("pointercancel",release,true);
+  };
+  document.addEventListener("pointerdown",onPointerDown);
+  return()=>{
+   document.removeEventListener("pointerdown",onPointerDown);
+   releaseTimers.forEach((timer,target)=>{
+    window.clearTimeout(timer);
+    target.classList.remove("is-pressed");
+   });
+   releaseTimers.clear();
+  };
+ },[]);
+ useEffect(()=>{
+  if(!languageOpen)return;
+  const closeOnOutsideClick=event=>{if(!languageRef.current?.contains(event.target))setLanguageOpen(false)};
+  document.addEventListener("pointerdown",closeOnOutsideClick);
+  return()=>document.removeEventListener("pointerdown",closeOnOutsideClick);
+ },[languageOpen]);
+ useEffect(()=>{if(!token())return;const socket=io(import.meta.env.VITE_SOCKET_URL||"http://localhost:5000",{auth:{token:token()}});socket.on("notification",n=>setNotice({message:n.message}));socket.on("order:update",n=>setNotice({message:n.message}));return()=>socket.disconnect()},[u]);
+ const addToCart=useCallback(product=>{
+  const current=cartRef.current;
+  const existing=current.find(item=>item.id===product.id);
+  const maxQuantity=productOrderLimit(product);
+  if((existing?.quantity||0)>=maxQuantity){setNotice({key:maxQuantity>=30?"cart.maxQuantity":"cart.stockLimit"});return}
+  const next=existing?current.map(item=>item.id===product.id?{...item,quantity:item.quantity+1}:item):[...current,{...product,quantity:1}];
+  cartRef.current=next;
+  setCart(next);
+ },[]);
+ const logout=()=>{api("/auth/logout",{method:"POST",body:JSON.stringify({refreshToken:localStorage.getItem("refreshToken")})}).catch(()=>{});clear();setU(null);setCart([]);nav("/")};
+ return <div className="app-shell">
+  <header className="site-header">
+   <div className="site-header__inner">
+    <Link className="brand" to="/" aria-label={t("navigation.brandHome")}><UtensilsCrossed size={21}/><span>fork<span className="brand__amp">&</span>flame</span></Link>
+    <button className="mobile-menu-toggle" type="button" aria-label={mobileNavOpen?t("navigation.closeMenu"):t("navigation.openMenu")} aria-expanded={mobileNavOpen} onClick={()=>setMobileNavOpen(open=>!open)}>{mobileNavOpen?<X size={21}/>:<MenuIcon size={21}/>}</button>
+    <nav className={`site-nav${mobileNavOpen?" site-nav--open":""}`} onClick={()=>setMobileNavOpen(false)} aria-label={t("navigation.mainNavigation")}>
+     <NavLink to="/">{t("navigation.home")}</NavLink>
+     <NavLink to="/menu">{t("navigation.menu")}</NavLink>
+     <NavLink to="/contact">{t("navigation.contact")}</NavLink>
+     {u?.role==="CUSTOMER"&&<NavLink to="/orders">{t("navigation.myOrders")}</NavLink>}
+     {u?.role==="STAFF"&&<NavLink to="/manage">{t("navigation.orders")}</NavLink>}
+     {u?.role==="ADMIN"&&<NavLink to="/dashboard">{t("navigation.dashboard")}</NavLink>}
+    </nav>
+    <div className="header-actions">
+     <div className="language-control" ref={languageRef} onBlur={event=>{if(!event.currentTarget.contains(event.relatedTarget))setLanguageOpen(false)}} onKeyDown={event=>{if(event.key==="Escape"){setLanguageOpen(false);languageRef.current?.querySelector(".language-switcher")?.focus()}}}>
+      <button className="language-switcher" type="button" aria-label={t("navigation.language")} aria-haspopup="menu" aria-expanded={languageOpen} aria-controls="language-menu" onClick={()=>setLanguageOpen(open=>!open)}><Languages size={16}/><span>{i18n.resolvedLanguage==="ar"?t("navigation.arabicName"):t("navigation.englishName")}</span><ChevronDown className={languageOpen?"language-switcher__chevron is-open": "language-switcher__chevron"} size={14}/></button>
+      <div className="language-menu" id="language-menu" role="menu" aria-label={t("navigation.language")} hidden={!languageOpen}>{["en","ar"].map(language=><button className={`language-option${(i18n.resolvedLanguage==="ar"?"ar":"en")===language?" is-selected":""}`} key={language} type="button" role="menuitemradio" aria-checked={(i18n.resolvedLanguage==="ar"?"ar":"en")===language} onClick={()=>{void i18n.changeLanguage(language);setLanguageOpen(false)}}>{t(language==="ar"?"navigation.arabicName":"navigation.englishName")}{(i18n.resolvedLanguage==="ar"?"ar":"en")===language&&<Check size={15}/>}</button>)}</div>
+     </div>
+     <Link className="cart-link" to="/cart" aria-label={t("navigation.cartAria",{count:formatNumber(cart.reduce((sum,item)=>sum+item.quantity,0))})}><ShoppingBag size={18}/><span>{t("navigation.cart")}</span><span className="cart-count" key={cart.reduce((sum,item)=>sum+item.quantity,0)} dir="ltr">{formatNumber(cart.reduce((sum,item)=>sum+item.quantity,0))}</span></Link>
+     {u?<><span className="header-user" dir="auto">{u.name}</span><button className="icon-button" type="button" aria-label={t("navigation.signOut")} onClick={logout}><LogOut size={18}/></button></>:<Link className="button button--dark button--small" to="/login">{t("navigation.signIn")}</Link>}
+    </div>
+   </div>
+  </header>
+  {notice&&<div className="notice" role="status"><span>{notice.key?t(notice.key):localizeNotification(notice.message,t)}</span><button className="icon-button" type="button" onClick={()=>setNotice(null)} aria-label={t("navigation.dismissNotification")}><X size={18}/></button></div>}
+  <main className="app-main" lang={i18n.resolvedLanguage==="ar"?"ar":"en"} dir={i18n.resolvedLanguage==="ar"?"rtl":"ltr"}>
+   <Routes key={location.key}>
+    <Route path="/" element={<Home/>}/>
+    <Route path="/menu" element={<Menu add={addToCart}/>}/>
+    <Route path="/products/:id" element={<ProductDetails add={addToCart}/>}/>
+    <Route path="/contact" element={<Contact/>}/>
+    <Route path="/cart" element={<Cart cart={cart} setCart={setCart} u={u}/>}/>
+    <Route path="/checkout" element={<Checkout cart={cart} setCart={setCart}/>}/>
+    <Route path="/orders" element={<Orders/>}/>
+    <Route path="/manage" element={<WorkspaceLayout user={u}><Manage u={u}/></WorkspaceLayout>}/>
+    <Route path="/dashboard" element={<WorkspaceLayout user={u}><Dashboard u={u}/></WorkspaceLayout>}/>
+    <Route path="/admin/menu" element={<WorkspaceLayout user={u}><Suspense fallback={<section className="section page-section workspace-page"><p className="status-message" role="status">{t("common.loading")}</p></section>}><AdminMenu user={u}/></Suspense></WorkspaceLayout>}/>
+    <Route path="/admin/settings" element={<WorkspaceLayout user={u}><Suspense fallback={<section className="section page-section workspace-page"><p className="status-message" role="status">{t("common.loading")}</p></section>}><AdminSettings user={u}/></Suspense></WorkspaceLayout>}/>
+    <Route path="/login" element={<Auth mode="login" done={d=>{save(d);setU(d.user);nav("/")}}/>}/>
+    <Route path="/register" element={<Auth mode="register" done={d=>{save(d);setU(d.user);nav("/")}}/>}/>
+    <Route path="*" element={<NotFound/>}/>
+   </Routes>
+  </main>
+  <footer className="site-footer">
+   <div className="site-footer__main">
+    <div className="site-footer__brand"><Link className="brand" to="/" aria-label={t("navigation.brandHome")}><UtensilsCrossed size={21}/><span>fork<span className="brand__amp">&</span>flame</span></Link><p>{t("footer.tagline")}</p></div>
+    <nav className="footer-group" aria-label={t("navigation.footerNavigation")}><h2>{t("footer.quickLinks")}</h2><Link to="/menu">{t("footer.menu")}</Link><Link to="/contact#branches">{t("footer.branches")}</Link><Link to="/contact">{t("footer.contact")}</Link></nav>
+    <div className="footer-group"><h2>{t("footer.hotline")}</h2><a className="footer-highlight" href="tel:1909"><Phone size={17}/><bdi dir="ltr">1909</bdi></a></div>
+    <div className="footer-group"><h2>{t("footer.workingHours")}</h2><p dir="auto">{t("footer.hours")}</p></div>
+   </div>
+   <div className="site-footer__bottom"><span>{t("footer.copyright",{year:new Date().toLocaleString(i18n.resolvedLanguage==="ar"?"ar-EG":"en-EG",{year:"numeric",useGrouping:false})})}</span><span>{t("footer.poweredBy")} <strong>Fork &amp; Flame</strong></span></div>
+  </footer>
+ </div>
+}
+function WorkspaceLayout({user,children}){
+ const{t}=useTranslation();
+ if(!["ADMIN","STAFF"].includes(user?.role))return children;
+ return <div className="workspace-layout">
+  <aside className="workspace-sidebar" aria-label={t("workspace.navigation")}>
+   <p className="eyebrow">{t("workspace.eyebrow")}</p>
+   <NavLink to="/manage"><ClipboardList size={17}/>{t("navigation.orders")}</NavLink>
+   {user.role==="ADMIN"&&<><NavLink to="/dashboard"><LayoutDashboard size={17}/>{t("navigation.overview")}</NavLink><NavLink to="/admin/menu"><Package size={17}/>{t("navigation.menuManagement")}</NavLink><NavLink to="/admin/settings"><Settings2 size={17}/>{t("navigation.settings")}</NavLink></>}
+  </aside>
+  <div className="workspace-content">{children}</div>
+ </div>
+}
+function Home(){
+  const{t}=useTranslation();
+ const[items,S]=useState([]),[error,E]=useState(""),[loading,L]=useState(true);
+ useEffect(()=>{api("/products?limit=3").then(d=>S(d.items)).catch(e=>E(e.message)).finally(()=>L(false))},[]);
+ return <>
+  <section className="home-hero">
+   <div className="home-hero__content">
+     <p className="eyebrow">{t("home.eyebrow")}</p>
+     <ScrollReveal as="h1">{t("home.headlineFirst")}<br/><span>{t("home.headlineSecond")}</span></ScrollReveal>
+     <ScrollReveal as="p" className="home-hero__description" delay={70}>{t("home.description")}</ScrollReveal>
+    <div className="hero-actions">
+      <Link className="button button--primary" to="/menu">{t("home.browseMenu")} <ArrowUpRight className="directional-icon" size={17}/></Link>
+      <span className="delivery-note"><Truck size={17}/> {t("home.deliveryNote")}</span>
+    </div>
+   </div>
+   <ScrollReveal as="div" className="home-hero__visual">
+     <img src="https://images.unsplash.com/photo-1568901346375-23c9450c58cd?auto=format&fit=crop&w=1200&q=80" srcSet="https://images.unsplash.com/photo-1568901346375-23c9450c58cd?auto=format&fit=crop&w=640&q=75 640w, https://images.unsplash.com/photo-1568901346375-23c9450c58cd?auto=format&fit=crop&w=960&q=78 960w, https://images.unsplash.com/photo-1568901346375-23c9450c58cd?auto=format&fit=crop&w=1400&q=80 1400w" sizes="(max-width: 760px) 100vw, 50vw" width="1400" height="900" fetchpriority="high" decoding="async" alt={t("home.imageAlt")}/>
+     <div className="hero-caption"><span className="hero-caption__mark"><Check size={17}/></span><span><small>{t("home.captionEyebrow")}</small><strong>{t("home.caption")}</strong></span></div>
+   </ScrollReveal>
+  </section>
+  <section className="section home-favourites">
+   <div className="section-heading">
+     <div><p className="eyebrow">{t("home.favouritesEyebrow")}</p><ScrollReveal as="h2">{t("home.favouritesTitle")}</ScrollReveal></div>
+     <Link className="text-link" to="/menu">{t("home.seeMenu")} <ArrowRight className="directional-icon" size={16}/></Link>
+   </div>
+    {loading?<p className="status-message" role="status">{t("home.loading")}</p>:error?<p className="error" role="alert">{t("home.loadError",{error:localizeApiError(error,t)})}</p>:items.length?<div className="product-grid">{items.map((p,index)=><Card key={p.id} p={p} revealDelay={index*70}/>)}</div>:<p className="empty-state">{t("home.empty")}</p>}
+  </section>
+ </>
+}
+const Card=memo(function Card({p,add,revealDelay=0}){
+  const{t}=useTranslation();
+ return <ScrollReveal as="article" className="product-card" delay={revealDelay}>
+  <Link className="product-card__image" to={`/products/${p.id}`} tabIndex={-1} aria-hidden="true"><img src={p.imageUrl||"https://images.unsplash.com/photo-1546549032-9571cd6b27df?auto=format&fit=crop&w=800&q=80"} alt="" width="800" height="600" loading="lazy" decoding="async"/></Link>
+  <div className="product-card__body">
+    <p className="product-card__category" dir="auto">{p.category?.name||t("products.fromKitchen")}</p>
+    <h3><Link to={`/products/${p.id}`} dir="auto">{p.name}</Link></h3>
+    <p className="product-card__description" dir="auto">{p.description||t("products.fallbackDescription")}</p>
+    <div className="product-card__footer"><strong dir="auto">{money(p.price)}</strong>{add&&<button className="button button--outline button--compact" disabled={!productCanBeOrdered(p)} onClick={()=>add(p)}>{productCanBeOrdered(p)?<><Plus size={16}/>{t("products.add")}</>:t("products.outOfStock")}</button>}</div>
+  </div>
+ </ScrollReveal>
+});
+function Menu({add}){
+  const{t}=useTranslation();
+ const[items,S]=useState([]),[cats,C]=useState([]),[cat,T]=useState(""),[q,Q]=useState(""),[debouncedQ,DQ]=useState(""),[page,P]=useState(1),[pages,PG]=useState(1),[loading,L]=useState(true),[error,E]=useState(""),[categoryError,CE]=useState(""),[reload,R]=useState(0);
+ useEffect(()=>{const timer=window.setTimeout(()=>DQ(q),220);return()=>window.clearTimeout(timer)},[q]);
+ useEffect(()=>{let active=true;api("/categories").then(d=>{if(active)C(d.categories)}).catch(e=>{if(active)CE(e.message)});return()=>{active=false}},[reload]);
+ useEffect(()=>{let active=true;L(true);E("");api(`/products?page=${page}&limit=9&search=${encodeURIComponent(debouncedQ)}${cat?"&categoryId="+cat:""}`).then(d=>{if(active){S(d.items);PG(d.pagination.pages)}}).catch(e=>{if(active)E(e.message)}).finally(()=>{if(active)L(false)});return()=>{active=false}},[debouncedQ,cat,page,reload]);
+ const loadError=error||categoryError;
+ const selectCategory=value=>{T(value);DQ(q);P(1)};
+ return <section className="section page-section">
+  <div className="page-heading"><p className="eyebrow">{t("menu.eyebrow")}</p><ScrollReveal as="h1">{t("menu.title")}</ScrollReveal><ScrollReveal as="p" delay={70}>{t("menu.description")}</ScrollReveal></div>
+  <div className="menu-controls">
+   <label className="search-field"><Search size={18}/><span className="visually-hidden">{t("menu.searchLabel")}</span><input aria-label={t("menu.searchLabel")} placeholder={t("menu.searchPlaceholder")} value={q} onChange={e=>{Q(e.target.value);P(1)}}/></label>
+   <div className="category-filters" aria-label={t("menu.allDishes")}><button className={!cat?"filter-chip is-active":"filter-chip"} aria-pressed={!cat} onClick={()=>selectCategory("")}>{t("menu.allDishes")}</button>{cats.map(c=><button className={cat===c.id?"filter-chip is-active":"filter-chip"} aria-pressed={cat===c.id} key={c.id} dir="auto" onClick={()=>selectCategory(c.id)}>{c.name}</button>)}</div>
+  </div>
+  {loadError&&<p className="error" role="alert">{t("menu.loadError",{error:localizeApiError(loadError,t)})} <button className="button button--outline button--compact" onClick={()=>{CE("");R(n=>n+1)}}>{t("common.retry")}</button></p>}
+  {loading?<p className="status-message" role="status">{t("menu.loading")}</p>:!loadError&&!items.length?<p className="empty-state">{t("menu.empty")}</p>:<div className="product-grid">{items.map((p,index)=><Card key={p.id} p={p} add={add} revealDelay={index%3*70}/>)}</div>}
+  <div className="pagination" aria-label={t("menu.pages")}><button className="button button--outline button--compact" disabled={page<=1||loading} onClick={()=>P(page-1)}><ArrowLeft className="directional-icon" size={16}/>{t("common.previous")}</button><span>{t("common.pageOf",{current:formatNumber(page),total:formatNumber(pages||1)})}</span><button className="button button--outline button--compact" disabled={page>=pages||loading} onClick={()=>P(page+1)}>{t("common.next")}<ArrowRight className="directional-icon" size={16}/></button></div>
+ </section>
+}
+function Contact(){
+ const{t}=useTranslation();
+ const[form,setForm]=useState({name:"",email:"",subject:"",message:""});
+ const[busy,setBusy]=useState(false),[error,setError]=useState(""),[success,setSuccess]=useState(false);
+ async function submit(event){
+  event.preventDefault();
+  if(busy)return;
+  setBusy(true);setError("");setSuccess(false);
+  try{
+   await api("/contact",{method:"POST",body:JSON.stringify(form)});
+   setSuccess(true);
+   setForm({name:"",email:"",subject:"",message:""});
+  }catch(submitError){setError(submitError.message)}
+  finally{setBusy(false)}
+ }
+ return <section className="section page-section contact-page">
+  <div className="page-heading"><p className="eyebrow">{t("contact.eyebrow")}</p><ScrollReveal as="h1">{t("contact.title")}</ScrollReveal><ScrollReveal as="p" delay={70}>{t("contact.intro")}</ScrollReveal></div>
+  <div className="contact-layout">
+   <aside className="contact-info-card" aria-label={t("contact.information")}>
+    <p className="eyebrow">{t("contact.getInTouch")}</p><ScrollReveal as="h2">{t("contact.invitation")}</ScrollReveal>
+    <div className="contact-info-item"><span className="contact-info-item__icon"><Phone size={18}/></span><div><h3>{t("contact.hotline")}</h3><a href="tel:1909" dir="ltr">1909</a></div></div>
+    <div className="contact-info-item"><span className="contact-info-item__icon"><Clock3 size={18}/></span><div><h3>{t("contact.workingHours")}</h3><p dir="auto">{t("contact.hours")}</p></div></div>
+    <div className="contact-info-item" id="branches"><span className="contact-info-item__icon"><MapPin size={18}/></span><div><h3>{t("contact.branches")}</h3><p>{t("contact.branchesInfo")}</p></div></div>
+   </aside>
+   <form className="form-card contact-form" onSubmit={submit} onInvalid={event=>setLocalizedValidity(event,t)} onInput={clearLocalizedValidity} aria-busy={busy}>
+    <ScrollReveal as="h2">{t("contact.formTitle")}</ScrollReveal>
+    <div className="contact-form__row">
+     <label>{t("contact.name")}<input name="name" autoComplete="name" required minLength={2} maxLength={100} value={form.name} onChange={event=>setForm(current=>({...current,name:event.target.value}))}/></label>
+     <label>{t("contact.email")}<input name="email" type="email" autoComplete="email" dir="ltr" required maxLength={254} value={form.email} onChange={event=>setForm(current=>({...current,email:event.target.value}))}/></label>
+    </div>
+    <label>{t("contact.subject")}<input name="subject" required minLength={3} maxLength={160} value={form.subject} onChange={event=>setForm(current=>({...current,subject:event.target.value}))}/></label>
+    <label>{t("contact.message")}<textarea name="message" dir="auto" required minLength={10} maxLength={5000} rows={6} value={form.message} onChange={event=>setForm(current=>({...current,message:event.target.value}))}/></label>
+    {error&&<p className="error" role="alert">{t("contact.submitError",{error:localizeApiError(error,t)})}</p>}
+    {success&&<p className="success-message" role="status"><Check size={18}/>{t("contact.submitted")}</p>}
+    <button className="button button--primary" type="submit" disabled={busy}>{busy?t("contact.submitting"):t("contact.submit")}{!busy&&<Send size={16}/>}</button>
+   </form>
+  </div>
+ </section>
+}
+function ProductDetails({add}){
+ const{t}=useTranslation();
+ const{id}=useParams(),[product,setProduct]=useState(null),[error,setError]=useState(""),[loading,setLoading]=useState(true);
+ useEffect(()=>{let active=true;api(`/products/${id}`).then(data=>{if(active)setProduct(data.product)}).catch(e=>{if(active)setError(e.message)}).finally(()=>{if(active)setLoading(false)});return()=>{active=false}},[id]);
+ if(loading)return <section className="section page-section"><p className="status-message" role="status">{t("products.loading")}</p></section>;
+ if(error)return <section className="section page-section"><p className="error" role="alert">{t("products.loadError",{error:localizeApiError(error,t)})}</p><Link className="text-link" to="/menu">{t("products.backToMenu")} <ArrowLeft className="directional-icon" size={16}/></Link></section>;
+ return <section className="section page-section product-detail">
+  <ScrollReveal as="div" className="product-detail__image"><img src={product.imageUrl||"https://images.unsplash.com/photo-1546549032-9571cd6b27df?auto=format&fit=crop&w=1000&q=80"} alt={product.name} width="1000" height="750" fetchPriority="high" decoding="async"/></ScrollReveal>
+  <div className="product-detail__content"><Link className="back-link" to="/menu"><ArrowLeft className="directional-icon" size={16}/>{t("products.backToMenu")}</Link><p className="eyebrow" dir="auto">{product.category?.name||t("products.fromKitchen")}</p><ScrollReveal as="h1" dir="auto">{product.name}</ScrollReveal><ScrollReveal as="p" className="product-detail__description" dir="auto" delay={70}>{product.description||t("products.freshDescription")}</ScrollReveal><p className="product-detail__price" dir="auto">{money(product.price)}</p><p className={productCanBeOrdered(product)?"availability":"availability availability--unavailable"}>{productCanBeOrdered(product)?t("products.available"):t("products.unavailable")}</p><button className="button button--primary" disabled={!productCanBeOrdered(product)} onClick={()=>add(product)}><Plus size={17}/>{productCanBeOrdered(product)?t("products.addToCart"):t("products.outOfStock")}</button></div>
+ </section>
+}
+function Cart({cart,setCart,u}){
+ const{t}=useTranslation();
+ const sub=cart.reduce((sum,p)=>sum+Number(p.price)*p.quantity,0);
+ return <section className="section page-section">
+  <div className="page-heading"><p className="eyebrow">{t("cart.eyebrow")}</p><ScrollReveal as="h1">{t("cart.title")}</ScrollReveal></div>
+  {!cart.length?<div className="empty-state empty-state--boxed"><ShoppingBag size={25}/><h2>{t("cart.emptyTitle")}</h2><p>{t("cart.emptyDescription")}</p><Link className="button button--primary" to="/menu">{t("cart.browseMenu")} <ArrowRight className="directional-icon" size={16}/></Link></div>:
+   <div className="cart-layout">
+    <div className="cart-items">{cart.map(p=><article className="cart-item" key={p.id}>
+     <ScrollReveal as="img" src={p.imageUrl||"https://images.unsplash.com/photo-1546549032-9571cd6b27df?auto=format&fit=crop&w=800&q=80"} alt="" width="800" height="600" loading="lazy" decoding="async"/>
+     <div className="cart-item__details"><h2 dir="auto">{p.name}</h2><p dir="auto">{t("cart.priceEach",{price:money(p.price)})}</p><div className="quantity-control" aria-label={t("cart.quantityFor",{name:p.name})}><button className={p.quantity===1?"quantity-control__remove":""} type="button" aria-label={p.quantity===1?t("cart.removeItem",{name:p.name}):t("cart.decrease",{name:p.name})} onClick={()=>setCart(items=>p.quantity===1?items.filter(item=>item.id!==p.id):items.map(item=>item.id===p.id?{...item,quantity:item.quantity-1}:item))}>{p.quantity===1?<Trash2 size={15}/>:<Minus size={15}/>}</button><span dir="ltr" key={p.quantity}>{formatNumber(p.quantity)}</span><button type="button" aria-label={t("cart.increase",{name:p.name})} disabled={p.quantity>=productOrderLimit(p)} onClick={()=>setCart(items=>items.map(item=>item.id===p.id?{...item,quantity:Math.min(productOrderLimit(item),item.quantity+1)}:item))}><Plus size={15}/></button></div></div>
+     <div className="cart-item__end"><strong dir="auto">{money(Number(p.price)*p.quantity)}</strong></div>
+    </article>)}</div>
+    <aside className="order-summary"><h2>{t("cart.summaryTitle")}</h2><div className="summary-line"><span>{t("cart.subtotal")}</span><span dir="auto">{money(sub)}</span></div><div className="summary-line"><span>{t("cart.delivery")}</span><span>{t("cart.calculatedAtCheckout")}</span></div><div className="summary-total"><span>{t("cart.totalBeforeDelivery")}</span><strong dir="auto">{money(sub)}</strong></div><Link className="button button--primary button--full" to={u?"/checkout":"/login"}>{t("cart.checkout")} <ArrowRight className="directional-icon" size={16}/></Link><p className="summary-note">{t("cart.deliveryAreaHint")}</p></aside>
+   </div>}
+ </section>
+}
+function CheckoutPicker({id,label,value,options,onChange,disabled=false,placeholder=""}){
+ const[open,setOpen]=useState(false),pickerRef=useRef(null),triggerRef=useRef(null);
+ useEffect(()=>{
+  if(!open)return;
+  const closeOnOutsideClick=event=>{if(!pickerRef.current?.contains(event.target))setOpen(false)};
+  document.addEventListener("pointerdown",closeOnOutsideClick);
+  return()=>document.removeEventListener("pointerdown",closeOnOutsideClick);
+ },[open]);
+ const selected=options.find(option=>option.value===value);
+ return <div className="checkout-picker-field">
+  <span className="checkout-picker-field__label" id={`${id}-label`}>{label}</span>
+  <div className="checkout-picker" ref={pickerRef} onBlur={event=>{if(!event.currentTarget.contains(event.relatedTarget))setOpen(false)}} onKeyDown={event=>{if(event.key==="Escape"&&open){setOpen(false);triggerRef.current?.focus()}}}>
+   <button ref={triggerRef} className="language-switcher checkout-picker__trigger" type="button" aria-labelledby={`${id}-label ${id}-value`} aria-haspopup="menu" aria-expanded={open} aria-controls={`${id}-menu`} disabled={disabled} onClick={()=>setOpen(current=>!current)}>
+    <span id={`${id}-value`} dir="auto">{selected?.label||placeholder}</span>
+    <ChevronDown className={open?"language-switcher__chevron is-open":"language-switcher__chevron"} size={14}/>
+   </button>
+   <div className="language-menu checkout-picker__menu" id={`${id}-menu`} role="menu" aria-labelledby={`${id}-label`} hidden={!open}>
+    {options.map(option=><button className={`language-option checkout-picker__option${option.value===value?" is-selected":""}`} key={option.value} type="button" role="menuitemradio" aria-checked={option.value===value} onClick={()=>{onChange(option.value);setOpen(false);triggerRef.current?.focus()}}><span dir="auto">{option.label}</span>{option.value===value&&<Check size={15}/>}</button>)}
+   </div>
+  </div>
+ </div>
+}
+const couponErrorMessages=new Set(["Invalid coupon code.","This coupon has expired or is no longer available."]);
+const isCouponError=message=>couponErrorMessages.has(message);
+function Checkout({cart,setCart}){
+  const{t}=useTranslation();
+  const [form,setForm]=useState({street:"",paymentMethod:"CASH",phoneNumber:""});
+  const [zones,setZones]=useState([]),[deliveryZoneId,setDeliveryZoneId]=useState("");
+  const [zonesLoading,setZonesLoading]=useState(true),[zonesError,setZonesError]=useState("");
+  const [couponDraft,setCouponDraft]=useState(""),[appliedCoupon,setAppliedCoupon]=useState("");
+  const [quote,setQuote]=useState(null),[quoteLoading,setQuoteLoading]=useState(false),[quoteError,setQuoteError]=useState(""),[couponError,setCouponError]=useState("");
+  const [error,setError]=useState(""),[busy,setBusy]=useState(false),[paymobOrderId,setPaymobOrderId]=useState("");
+  const inFlight=useRef(false),nav=useNavigate();
+  const subtotal=cart.reduce((sum,p)=>sum+Number(p.price)*p.quantity,0);
+  const selectedZone=zones.find(zone=>zone.id===deliveryZoneId);
+  const paymentOptions=[{value:"CASH",label:t("checkout.cash")},{value:"CARD",label:t("checkout.cardDemo")}];
+  useEffect(()=>{
+    let active=true;
+    api("/delivery-zones").then(data=>{
+      if(!active)return;
+      setZones(data.items);
+      setDeliveryZoneId(current=>data.items.some(zone=>zone.id===current)?current:data.items[0]?.id||"");
+    }).catch(e=>{if(active)setZonesError(e.message)}).finally(()=>{if(active)setZonesLoading(false)});
+    return()=>{active=false};
+  },[]);
+  useEffect(()=>{
+    let active=true;
+    setQuote(null);
+    setQuoteError("");
+    setCouponError("");
+    if(!deliveryZoneId||!cart.length){setQuoteLoading(false);return()=>{active=false}}
+    setQuoteLoading(true);
+    const body={items:cart.map(p=>({productId:p.id,quantity:p.quantity})),deliveryZoneId};
+    if(appliedCoupon)body.couponCode=appliedCoupon;
+    api("/orders/quote",{method:"POST",body:JSON.stringify(body)}).then(data=>{
+      if(active)setQuote(data.quote);
+    }).catch(e=>{
+      if(!active)return;
+      if(isCouponError(e.message))setCouponError(e.message);
+      else setQuoteError(e.message);
+    }).finally(()=>{if(active)setQuoteLoading(false)});
+    return()=>{active=false};
+  },[cart,deliveryZoneId,appliedCoupon]);
+  function applyCoupon(){
+    if(!couponDraft.trim()){
+      setQuoteError("");
+      setCouponError("Invalid coupon code.");
+      return;
+    }
+    setQuoteError("");setCouponError("");
+    setAppliedCoupon(couponDraft.trim().toUpperCase());
+  }
+  function removeCoupon(){
+    setCouponDraft("");setAppliedCoupon("");setQuoteError("");setCouponError("");
+  }
+  async function submit(event){
+    event.preventDefault();
+    if(inFlight.current||paymobOrderId||!cart.length||!selectedZone||!quote||quoteLoading)return;
+    inFlight.current=true;
+    setBusy(true);
+    setError("");
+    try{
+      const {order}=await api("/orders",{method:"POST",body:JSON.stringify({
+        items:cart.map(p=>({productId:p.id,quantity:p.quantity})),
+        deliveryZoneId, couponCode:appliedCoupon||undefined,
+        address:{street:form.street,city:selectedZone.name},paymentMethod:form.paymentMethod,
+        phoneNumber:form.phoneNumber,
+      })});
+      if(form.paymentMethod==="CARD"){
+        setPaymobOrderId(order.id);
+        const {checkoutUrl}=await api(`/orders/${order.id}/paymob-intention`,{
+          method:"POST",
+          body:JSON.stringify({phoneNumber:form.phoneNumber}),
+        });
+        setCart([]);
+        window.location.assign(checkoutUrl);
+        return;
+      }
+      setCart([]);
+      nav("/orders",{replace:true,state:{orderNumber:order.orderNumber}});
+    }catch(error){
+      if(isCouponError(error.message)){setCouponError(error.message);setError("")}
+      else setError(error.message);
+    }
+    finally{inFlight.current=false;setBusy(false)}
+  }
+  async function retryPaymob(){
+    if(!paymobOrderId||busy)return;
+    setBusy(true);setError("");
+    try{
+      const {checkoutUrl}=await api(`/orders/${paymobOrderId}/paymob-intention`,{
+        method:"POST",
+        body:JSON.stringify({phoneNumber:form.phoneNumber}),
+      });
+      setCart([]);
+      window.location.assign(checkoutUrl);
+    }catch(error){setError(error.message)}
+    finally{setBusy(false)}
+  }
+  return <section className="section page-section narrow">
+    <div className="page-heading"><p className="eyebrow">{t("checkout.eyebrow")}</p><ScrollReveal as="h1">{t("checkout.title")}</ScrollReveal><ScrollReveal as="p" delay={70}>{t("checkout.description")}</ScrollReveal></div>
+    {!cart.length?<div className="empty-state"><p>{t("checkout.empty")}</p><Link className="text-link" to="/menu">{t("cart.browseMenu")} <ArrowRight className="directional-icon" size={16}/></Link></div>:
+      <form className="form-card checkout-form" onSubmit={submit} onInvalid={event=>setLocalizedValidity(event,t)} onInput={clearLocalizedValidity} aria-busy={busy}>
+        <label>{t("checkout.street")}<input disabled={busy} dir="auto" required minLength={4} maxLength={300} value={form.street} onChange={e=>setForm({...form,street:e.target.value})}/></label>
+        <CheckoutPicker id="delivery-area" label={t("checkout.deliveryArea")} value={deliveryZoneId} options={zones.map(zone=>({value:zone.id,label:zone.name}))} onChange={setDeliveryZoneId} disabled={busy||zonesLoading||!zones.length} placeholder={zonesLoading?t("checkout.loadingAreas"):t("checkout.chooseDeliveryArea")}/>
+        <label>{t("checkout.phoneNumber")}<input disabled={busy} type="tel" autoComplete="tel" dir="ltr" required minLength={7} maxLength={32} value={form.phoneNumber} onChange={e=>setForm({...form,phoneNumber:e.target.value})}/></label>
+        {zonesLoading&&<p className="status-message" role="status">{t("checkout.loadingAreas")}</p>}
+        {zonesError&&<p className="error" role="alert">{localizeApiError(zonesError,t)}</p>}
+        {!zonesLoading&&!zonesError&&!zones.length&&<p className="error" role="alert">{t("checkout.noDeliveryAreas")}</p>}
+        {selectedZone&&<p className="summary-note">{t("checkout.zonePricing",{threshold:money(selectedZone.threshold),below:money(selectedZone.feeBelowThreshold),above:money(selectedZone.feeAtOrAboveThreshold)})}</p>}
+        <div className="coupon-entry">
+          <label>{t("checkout.couponCode")}<input disabled={busy} autoCapitalize="characters" maxLength="32" value={couponDraft} onChange={e=>setCouponDraft(e.target.value.toUpperCase())} onKeyDown={e=>{if(e.key==="Enter"){e.preventDefault();applyCoupon()}}}/></label>
+          <div className="form-actions"><button className="button button--outline" type="button" disabled={busy||quoteLoading||!deliveryZoneId} onClick={applyCoupon}>{t("checkout.applyCoupon")}</button>{appliedCoupon&&<button className="button button--quiet" type="button" disabled={busy||quoteLoading} onClick={removeCoupon}>{t("checkout.removeCoupon")}</button>}</div>
+        </div>
+        {couponError&&<p className="error" role="alert">{localizeApiError(couponError,t)}</p>}
+        <CheckoutPicker id="payment-method" label={t("checkout.paymentMethod")} value={form.paymentMethod} options={paymentOptions} onChange={paymentMethod=>setForm(current=>({...current,paymentMethod}))} disabled={busy}/>
+        <div className="summary-line"><span>{t("cart.subtotal")}</span><strong dir="auto">{money(quote?.subtotal??subtotal)}</strong></div>
+        <div className="summary-line"><span>{t("cart.delivery")}</span><strong dir="auto">{quote?money(quote.deliveryFee):quoteLoading?t("common.loading"):"—"}</strong></div>
+        {Number(quote?.discountAmount)>0&&<div className="summary-line"><span>{t("checkout.discount")}{quote.couponCode&&<span dir="ltr"> ({quote.couponCode})</span>}</span><strong dir="auto">−{money(quote.discountAmount)}</strong></div>}
+        <div className="checkout-total"><span>{t("checkout.estimatedTotal")}</span><strong dir="auto">{quote?money(quote.total):quoteLoading?t("common.loading"):"—"}</strong></div>
+        {quoteError&&<p className="error" role="alert">{localizeApiError(quoteError,t)}</p>}
+        {error&&<p className="error" role="alert">{localizeApiError(error,t)} <Link to="/cart">{t("checkout.reviewBasket")}</Link></p>}
+        {paymobOrderId&&<button type="button" className="button button--outline button--full" disabled={busy} onClick={retryPaymob}>{busy?t("checkout.placingOrder"):t("checkout.retryPaymob")}</button>}
+        {!paymobOrderId&&<button className="button button--primary button--full" disabled={busy||zonesLoading||!selectedZone||quoteLoading||!quote||Boolean(quoteError||couponError)}>{busy?t("checkout.placingOrder"):form.paymentMethod==="CARD"?t("checkout.startPayment"):t("checkout.placeOrder")}{!busy&&<ArrowRight className="directional-icon" size={16}/>}</button>}
+      </form>}
+  </section>
+}
+function Auth({mode,done}){
+ const{t}=useTranslation();
+ const[f,F]=useState({name:"",email:"",password:""}),[err,E]=useState(""),[busy,B]=useState(false);
+ async function submit(event){
+  event.preventDefault();B(true);E("");
+  try{const data=await api("/auth/"+mode,{method:"POST",body:JSON.stringify(f)});save(data);done(data)}
+  catch(error){E(error.message)}
+  finally{B(false)}
+ }
+ return <section className="section page-section auth-section">
+  <form className="form-card auth-card" onSubmit={submit} onInvalid={event=>setLocalizedValidity(event,t)} onInput={clearLocalizedValidity} aria-busy={busy}>
+   <p className="eyebrow">{mode==="login"?t("authentication.welcomeBack"):t("authentication.join")}</p>
+   <ScrollReveal as="h1">{mode==="login"?t("authentication.signIn"):t("authentication.createAccount")}</ScrollReveal>
+   <ScrollReveal as="p" className="auth-intro" delay={70}>{mode==="login"?t("authentication.loginIntro"):t("authentication.registerIntro")}</ScrollReveal>
+   {mode==="register"&&<label>{t("authentication.name")}<input autoComplete="name" required minLength={2} maxLength={100} value={f.name} onChange={e=>F({...f,name:e.target.value})}/></label>}
+   <label>{t("authentication.email")}<input autoComplete="email" type="email" dir="ltr" required value={f.email} onChange={e=>F({...f,email:e.target.value})}/></label>
+   <label>{t("authentication.password")}<input autoComplete={mode==="login"?"current-password":"new-password"} type="password" minLength="8" required value={f.password} onChange={e=>F({...f,password:e.target.value})}/></label>
+   {err&&<p className="error" role="alert">{localizeApiError(err,t)}</p>}
+   <button className="button button--primary button--full" disabled={busy}>{busy?t("authentication.pleaseWait"):mode==="login"?t("authentication.signIn"):t("authentication.createAccount")}</button>
+   <p className="auth-switch">{mode==="login"?t("authentication.newCustomer"):t("authentication.existingCustomer")} <Link to={mode==="login"?"/register":"/login"}>{mode==="login"?t("authentication.createAccount"):t("authentication.signIn")}</Link></p>
+  </form>
+ </section>
+}
+function Orders(){
+  const{t}=useTranslation();
+  const location=useLocation();
+  const confirmation=location.state?.orderNumber;
+  const paymentOrderId=new URLSearchParams(location.search).get("paymentOrderId");
+  const [orders,setOrders]=useState([]),[error,setError]=useState(null);
+  const [loading,setLoading]=useState(true),[busy,setBusy]=useState(null);
+  const inFlight=useRef(false);
+  useEffect(()=>{
+    let active=true,timer;
+    let attempts=0;
+    const load=async()=>{
+      try{
+        const data=await api("/orders/mine");
+        if(!active)return;
+        setOrders(data.orders);
+        const payment=data.orders.find(order=>order.id===paymentOrderId)?.payment;
+        if(paymentOrderId&&payment?.status==="PENDING"&&attempts<15){
+          attempts++;
+          timer=window.setTimeout(load,2000);
+        }
+      }catch(e){if(active)setError(e.message)}
+      finally{if(active)setLoading(false)}
+    };
+    load();
+    return()=>{active=false;window.clearTimeout(timer)};
+  },[paymentOrderId]);
+  async function cancel(order){
+    if(inFlight.current||!window.confirm(t("orders.cancelConfirm",{orderNumber:order.orderNumber})))return;
+    inFlight.current=true;
+    setBusy(order.id);
+    setError("");
+    try{
+      const {order:updated}=await api(`/orders/${order.id}/status`,{method:"PATCH",body:JSON.stringify({status:"CANCELLED"})});
+      setOrders(items=>items.map(item=>item.id===updated.id?{...item,...updated}:item));
+    }catch(e){
+      setError(e.message);
+      try{setOrders((await api("/orders/mine")).orders)}catch(refreshError){setError({key:"orders.refreshFailure",options:{error:localizeApiError(e,t),refreshError:localizeApiError(refreshError,t)}})}
+    }finally{inFlight.current=false;setBusy(null)}
+  }
+  return <section className="section page-section">
+    <div className="page-heading"><p className="eyebrow">{t("orders.eyebrow")}</p><ScrollReveal as="h1">{t("orders.title")}</ScrollReveal><ScrollReveal as="p" delay={70}>{t("orders.description")}</ScrollReveal></div>
+    {confirmation&&<p className="success-message" role="status"><Check size={18}/>{t("orders.placed",{orderNumber:confirmation})}</p>}
+    {error&&<p className="error" role="alert">{error.key?t(error.key,error.options):localizeApiError(error,t)}</p>}
+    {loading?<p className="status-message" role="status">{t("orders.loading")}</p>:!orders.length&&!error?<div className="empty-state"><ShoppingBag size={24}/><h2>{t("orders.emptyTitle")}</h2><p>{t("orders.emptyDescription")}</p><Link className="text-link" to="/menu">{t("orders.browseMenu")} <ArrowRight className="directional-icon" size={16}/></Link></div>:null}
+    <div className="order-list">{orders.map(order=><article className="order-card" key={order.id}>
+      <div className="order-card__header"><div><p className="eyebrow">{t("orders.orderLabel")}</p><h2 dir="ltr">{order.orderNumber}</h2></div><StatusBadge status={order.status}/></div>
+      <p className="order-card__items" dir="auto">{order.items.map(item=>t("orders.quantityName",{quantity:formatNumber(item.quantity),name:item.product.name})).join(", ")}</p>
+      {order.paymentMethod==="CARD"&&order.payment&&<p className="summary-note" role={order.payment.status==="PENDING"?"status":undefined}>{t("orders.paymentStatus")}: {t(`orders.paymentStatuses.${order.payment.status}`)}</p>}
+      <div className="order-card__meta"><strong dir="auto">{money(order.total)}</strong><details><summary>{t("orders.details")}</summary>
+        <p>{t("orders.deliveryArea")}: {order.deliveryZone?.name||order.address?.city||t("orders.notAvailable")}</p>
+        <p>{t("orders.delivery")}: {order.address?`${order.address.street}, ${order.address.city}`:t("orders.notAvailable")}</p>
+        <p>{t("orders.deliveryFee")}: {money(order.deliveryFee)}</p>
+        {Number(order.discountAmount)>0&&<p>{t("orders.discount")}{order.couponCode&&<span dir="ltr"> ({order.couponCode})</span>}: −{money(order.discountAmount)}</p>}
+        <p>{t("orders.payment")}: {order.paymentMethod==="CARD"?t("orders.cardDemo"):t("orders.cash")}</p>
+        {order.paymentMethod==="CARD"&&order.payment&&<p>{t("orders.paymentStatus")}: {t(`orders.paymentStatuses.${order.payment.status}`)}</p>}
+        <ul>{order.items.map(item=><li key={item.id} dir="auto">{t("orders.lineItem",{quantity:formatNumber(item.quantity),name:item.product.name,price:money(item.lineTotal)})}</li>)}</ul>
+      </details></div>
+      {["PENDING","CONFIRMED"].includes(order.status)&&<button type="button" className="button button--outline button--compact order-cancel" aria-busy={busy===order.id} disabled={Boolean(busy)} onClick={()=>cancel(order)}>{busy===order.id?t("orders.cancelling"):t("orders.cancelOrder")}</button>}
+    </article>)}</div>
+  </section>
+}
+function Manage({u}){
+ const{t}=useTranslation();
+ const[orders,setOrders]=useState([]),[error,setError]=useState(""),[loading,setLoading]=useState(true),[busy,setBusy]=useState(null);
+ useEffect(()=>{
+  if(!["ADMIN","STAFF"].includes(u?.role)){setLoading(false);return}
+  let active=true;
+  api("/orders").then(data=>{if(active)setOrders(data.orders)}).catch(e=>{if(active)setError(e.message)}).finally(()=>{if(active)setLoading(false)});
+  return()=>{active=false};
+ },[u]);
+ async function change(id,status){
+  setBusy(id);setError("");
+  try{
+   const {order}=await api(`/orders/${id}/status`,{method:"PATCH",body:JSON.stringify({status})});
+   setOrders(current=>current.map(item=>item.id===id?{...item,...order}:item));
+  }catch(e){setError(e.message)}
+  finally{setBusy(null)}
+ }
+ if(!["ADMIN","STAFF"].includes(u?.role))return <section className="section page-section"><div className="page-heading"><p className="eyebrow">{t("workspace.eyebrow")}</p><ScrollReveal as="h1">{t("workspace.orderManagement")}</ScrollReveal></div><p>{t("workspace.managementRequired")} <Link to="/login">{t("workspace.signIn")}</Link></p></section>;
+ return <section className="section page-section workspace-page">
+  <div className="page-heading"><p className="eyebrow">{t("workspace.eyebrow")}</p><ScrollReveal as="h1">{t("workspace.orderManagement")}</ScrollReveal><ScrollReveal as="p" delay={70}>{t("workspace.intro")}</ScrollReveal></div>
+  {error&&<p className="error" role="alert">{localizeApiError(error,t)}</p>}
+  {loading?<p className="status-message" role="status">{t("workspace.loadingOrders")}</p>:!orders.length&&!error?<div className="empty-state"><ClipboardList size={24}/><h2>{t("workspace.emptyTitle")}</h2><p>{t("workspace.emptyDescription")}</p></div>:null}
+  <div className="order-list">{orders.map(order=><article className="order-card order-card--manage" key={order.id}>
+   <div className="order-card__header"><div><p className="eyebrow" dir="auto">{order.user.name}</p><h2 dir="ltr">{order.orderNumber}</h2></div><StatusBadge status={order.status}/></div>
+   <details><summary>{t("workspace.orderDetails")}</summary><p>{t("workspace.customer")}: <bdi dir="ltr">{order.user.email}</bdi></p><p>{t("workspace.deliveryArea")}: {order.deliveryZone?.name||order.address?.city||t("workspace.notAvailable")}</p><p>{t("workspace.delivery")}: {order.address?`${order.address.street}, ${order.address.city}`:t("workspace.notAvailable")}</p><p>{t("workspace.deliveryFee")}: {money(order.deliveryFee)}</p>{Number(order.discountAmount)>0&&<p>{t("workspace.discount")}{order.couponCode&&<span dir="ltr"> ({order.couponCode})</span>}: −{money(order.discountAmount)}</p>}<p dir="auto">{order.items.map(item=>t("orders.quantityName",{quantity:formatNumber(item.quantity),name:item.product.name})).join(", ")}</p><p>{t("workspace.total")}: <bdi>{money(order.total)}</bdi></p></details>
+   <label className="status-select">{t("workspace.updateStatusLabel")}<select aria-label={t("workspace.updateStatus",{orderNumber:order.orderNumber})} disabled={!nextOrderStatuses[order.status]?.length||busy===order.id} value={order.status} onChange={event=>change(order.id,event.target.value)}><option value={order.status}>{localizedStatus(order.status,t)}</option>{(nextOrderStatuses[order.status]||[]).map(status=><option key={status} value={status}>{localizedStatus(status,t)}</option>)}</select></label>
+  </article>)}</div>
+ </section>
+}
+function StatusBadge({status}){
+ const{t}=useTranslation();
+ const normalized=status.toLowerCase().replaceAll("_","-");
+ return <span className={`status-badge status-badge--${normalized}`} aria-live="polite">{localizedStatus(status,t)}</span>
+}
+function Dashboard({u}){
+ const{t}=useTranslation();
+ const[d,D]=useState(null),[e,E]=useState(""),[loading,L]=useState(true);
+ useEffect(()=>{
+  if(u?.role!=="ADMIN"){L(false);return}
+  let active=true;
+  api("/dashboard/summary").then(data=>{if(active)D(data.summary)}).catch(error=>{if(active)E(error.message)}).finally(()=>{if(active)L(false)});
+  return()=>{active=false};
+ },[u]);
+ if(u?.role!=="ADMIN")return <section className="section page-section"><p>{t("workspace.adminRequired")}</p></section>;
+ const metrics=d?[{label:t("dashboard.totalOrders"),value:formatNumber(d.totalOrders),icon:ClipboardList},{label:t("dashboard.customers"),value:formatNumber(d.customers),icon:Users},{label:t("dashboard.activeProducts"),value:formatNumber(d.activeProducts),icon:Package},{label:t("dashboard.revenue"),value:money(d.revenue),icon:ShoppingBag}]:[];
+ return <section className="section page-section workspace-page">
+  <div className="page-heading"><p className="eyebrow">{t("dashboard.eyebrow")}</p><ScrollReveal as="h1">{t("dashboard.title")}</ScrollReveal><ScrollReveal as="p" delay={70}>{t("dashboard.description")}</ScrollReveal></div>
+  {e&&<p className="error" role="alert">{localizeApiError(e,t)}</p>}
+  {loading?<p className="status-message" role="status">{t("dashboard.loading")}</p>:d&&<>
+   <div className="metrics-grid">{metrics.map(({label,value,icon:Icon},index)=><ScrollReveal as="article" className="metric-card" delay={index%3*70} key={label}><div className="metric-card__top"><span>{label}</span><Icon size={19}/></div><strong>{value}</strong></ScrollReveal>)}</div>
+   <div className="dashboard-panels">
+    <section className="dashboard-panel"><div className="dashboard-panel__heading"><div><p className="eyebrow">{t("dashboard.orderFlow")}</p><h2>{t("dashboard.ordersByStatus")}</h2></div></div>
+     {!d.ordersByStatus.length?<p className="empty-inline">{t("dashboard.noOrders")}</p>:<ul className="status-breakdown">{d.ordersByStatus.map(({status,count})=><li key={status}><span>{localizedStatus(status,t)}</span><span className="status-breakdown__value">{formatNumber(count)}</span><span className="status-breakdown__track"><span style={{width:`${d.totalOrders?Math.max(4,count/d.totalOrders*100):0}%`}}/></span></li>)}</ul>}
+    </section>
+    <section className="dashboard-panel dashboard-panel--wide"><div className="dashboard-panel__heading"><div><p className="eyebrow">{t("dashboard.latestActivity")}</p><h2>{t("dashboard.recentOrders")}</h2></div><Link className="text-link" to="/manage">{t("dashboard.manageOrders")} <ArrowRight className="directional-icon" size={16}/></Link></div>
+     {!d.recentOrders.length?<p className="empty-inline">{t("dashboard.recentEmpty")}</p>:<div className="table-scroll"><table className="dashboard-table"><thead><tr><th>{t("dashboard.order")}</th><th>{t("dashboard.customer")}</th><th>{t("dashboard.status")}</th><th>{t("dashboard.total")}</th></tr></thead><tbody>{d.recentOrders.map(order=><tr key={order.id}><td dir="ltr">{order.orderNumber}</td><td dir="auto">{order.user.name}</td><td><StatusBadge status={order.status}/></td><td dir="auto">{money(order.total)}</td></tr>)}</tbody></table></div>}
+    </section>
+   </div>
+  </>}
+ </section>
+}
+function NotFound(){
+ const{t}=useTranslation();
+ return <section className="section page-section"><div className="page-heading"><p className="eyebrow">{t("common.notFoundEyebrow")}</p><ScrollReveal as="h1">{t("common.notFoundTitle")}</ScrollReveal><ScrollReveal as="p" delay={70}>{t("common.notFoundDescription")}</ScrollReveal></div><Link className="button button--primary" to="/">{t("navigation.home")} <ArrowRight className="directional-icon" size={16}/></Link></section>
+}

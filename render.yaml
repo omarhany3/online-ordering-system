@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: fork-flame-api
+    runtime: node
+    plan: free
+    buildCommand: npm ci && npm run db:generate -w server && npm run db:deploy -w server
+    startCommand: npm start -w server
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: CLIENT_URL
+        value: https://fork-flame.pages.dev
+      - key: TRUST_PROXY_HOPS
+        value: "1"
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_ACCESS_SECRET
+        generateValue: true
+      - key: JWT_REFRESH_SECRET
+        generateValue: true
