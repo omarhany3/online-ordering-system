@@ -51,11 +51,47 @@ test("delivery area and coupon admin routes require authentication",async()=>{
 test("add-on management requires administrator authorization",async()=>{
  assert.equal((await request(app).get("/api/v1/addons/all")).status,401);
  assert.equal((await request(app).post("/api/v1/addons").send({})).status,401);
+ assert.equal((await request(app).patch("/api/v1/addons/settings").send({enabled:true})).status,401);
  for(const role of ["CUSTOMER","STAFF"]){
   assert.equal((await request(app).get("/api/v1/addons/all").set("Authorization",bearer(role))).status,403);
   assert.equal((await request(app).post("/api/v1/addons").set("Authorization",bearer(role)).send({})).status,403);
+  assert.equal((await request(app).patch("/api/v1/addons/settings").set("Authorization",bearer(role)).send({enabled:true})).status,403);
   assert.equal((await request(app).patch("/api/v1/addons/8f12450c-b269-4a2c-b44a-968caa1a22d1").set("Authorization",bearer(role)).send({active:false})).status,403);
   assert.equal((await request(app).delete("/api/v1/addons/8f12450c-b269-4a2c-b44a-968caa1a22d1").set("Authorization",bearer(role))).status,403);
+ }
+});
+test("administrator can persist the global add-on availability setting",async()=>{
+ const original=db.addonSettings.upsert;
+ const saved=[];
+ db.addonSettings.upsert=async({where,create,update})=>{
+  assert.equal(where.id,"global");
+  assert.equal(create.id,"global");
+  saved.push(update.enabled);
+  return {enabled:update.enabled};
+ };
+ try{
+  for(const enabled of [true,false]){
+   const response=await request(app).patch("/api/v1/addons/settings")
+    .set("Authorization",bearer("ADMIN")).send({enabled});
+   assert.equal(response.status,200,JSON.stringify(response.body));
+   assert.equal(response.body.enabled,enabled);
+  }
+  assert.deepEqual(saved,[true,false]);
+  assert.equal((await request(app).patch("/api/v1/addons/settings")
+   .set("Authorization",bearer("ADMIN")).send({enabled:"yes"})).status,400);
+ }finally{db.addonSettings.upsert=original}
+});
+test("add-on management defaults to disabled when no global setting exists",async()=>{
+ const originalFindMany=db.addon.findMany,originalSettingsFindUnique=db.addonSettings.findUnique;
+ db.addon.findMany=async()=>[];
+ db.addonSettings.findUnique=async()=>null;
+ try{
+  const response=await request(app).get("/api/v1/addons/all").set("Authorization",bearer("ADMIN"));
+  assert.equal(response.status,200,JSON.stringify(response.body));
+  assert.deepEqual(response.body,{items:[],enabled:false});
+ }finally{
+  db.addon.findMany=originalFindMany;
+  db.addonSettings.findUnique=originalSettingsFindUnique;
  }
 });
 test("administrator can create one add-on assigned to multiple products",async()=>{

@@ -18,12 +18,13 @@ const zone={
  feeBelowThreshold:new Prisma.Decimal("25.00"),feeAtOrAboveThreshold:new Prisma.Decimal("0.00"),
 };
 
-function mockTransaction(t,{selectedAddons=addons,stock=product.stock}={}){
+function mockTransaction(t,{selectedAddons=addons,stock=product.stock,addonFeatureEnabled=true}={}){
  const currentProduct={...product,stock};
  const captured={};
  const tx={
   product:{findMany:async()=>[currentProduct]},
   addon:{findMany:async({where})=>selectedAddons.filter(addon=>where.id.in.includes(addon.id))},
+  addonSettings:{findUnique:async()=>({enabled:addonFeatureEnabled})},
   productAddon:{findMany:async()=>[]},
   orderItem:{
    groupBy:async()=>[],
@@ -97,6 +98,14 @@ test("product-specific add-ons cannot be quoted for unassigned products",async t
  await assert.rejects(
   quote({items:[{productId,quantity:1,addonIds:[addonAId]}],deliveryZoneId:zoneId}),
   error=>error.status===409&&error.message==="A selected add-on is not available for this product.",
+ );
+});
+
+test("add-on selections cannot be quoted while the feature is disabled",async t=>{
+ mockTransaction(t,{addonFeatureEnabled:false});
+ await assert.rejects(
+  quote({items:[{productId,quantity:1,addonIds:[addonAId]}],deliveryZoneId:zoneId}),
+  error=>error.status===409&&error.message==="Add-ons are currently unavailable.",
  );
 });
 

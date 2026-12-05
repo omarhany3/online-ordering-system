@@ -68,6 +68,11 @@ function requestedQuantities(items) {
 async function selectedAddons(tx, items) {
   const addonIds = [...new Set(items.flatMap(item => item.addonIds))];
   if (!addonIds.length) return new Map(items.map(item => [lineKey(item), []]));
+  const settings = await tx.addonSettings.findUnique({
+    where:{id:"global"},
+    select:{enabled:true},
+  });
+  if (!settings?.enabled) throw new OrderError(409, "Add-ons are currently unavailable.");
   await tx.$queryRaw`
     SELECT "id" FROM "Addon"
     WHERE "id" IN (${Prisma.join(addonIds)})

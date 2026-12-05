@@ -30,11 +30,14 @@ if (!url) {
   const contactMessages = [];
   const webhookTransactions = [];
   const users = [];
+  let originalAddonSettings;
   let category, zone;
   let alice, bob, admin;
   const api = request(app);
 
   before(async () => {
+    originalAddonSettings = await db.addonSettings.findUnique({where:{id:"global"}});
+    await db.addonSettings.deleteMany({where:{id:"global"}});
     for (const role of ["CUSTOMER", "CUSTOMER", "ADMIN"]) {
       users.push(await db.user.create({data:{
         role, name:"Order test", email:`${randomUUID()}@example.test`, passwordHash:"unused",
@@ -62,6 +65,15 @@ if (!url) {
       if (products.length) await db.product.deleteMany({where:{id:{in:products}}});
       if (category) await db.category.delete({where:{id:category.id}});
       if (zone) await db.deliveryZone.delete({where:{id:zone.id}});
+      if (originalAddonSettings) {
+        await db.addonSettings.upsert({
+          where:{id:"global"},
+          create:originalAddonSettings,
+          update:{enabled:originalAddonSettings.enabled},
+        });
+      } else {
+        await db.addonSettings.deleteMany({where:{id:"global"}});
+      }
     } finally {
       await db.$disconnect();
     }
@@ -127,6 +139,8 @@ if (!url) {
     .set("Authorization", `Bearer ${sign(admin)}`).send(data);
   const deleteAddon = id => api.delete(`/api/v1/addons/${id}`)
     .set("Authorization", `Bearer ${sign(admin)}`);
+  const setAddonFeatureEnabled = enabled => api.patch("/api/v1/addons/settings")
+    .set("Authorization", `Bearer ${sign(admin)}`).send({enabled});
   async function createCoupon({code=`TEST${randomUUID().replaceAll("-","").slice(0,12)}`,discountType="PERCENTAGE",discountValue=10,expiresAt=new Date(Date.now()+86400000),maxUses=null,active=true}={}) {
     const coupon=await db.coupon.create({data:{code,discountType,discountValue,expiresAt,maxUses,active}});
     coupons.push(coupon.id);
@@ -137,6 +151,43 @@ if (!url) {
     assert.equal(response.status, 201, JSON.stringify(response.body));
     return response.body.order;
   }
+
+  test("add-ons are hidden and rejected until administrators enable the feature", async()=>{
+    const manager=await api.get("/api/v1/addons/all").set("Authorization",`Bearer ${sign(admin)}`);
+    assert.equal(manager.status,200,JSON.stringify(manager.body));
+    assert.equal(manager.body.enabled,false);
+
+    const p=await product(5);
+    const created=await createAddon({name:`Feature toggle extra ${run}`,price:10,availableForAll:true,productIds:[]});
+    assert.equal(created.status,201,JSON.stringify(created.body));
+    const addon=created.body.addon;
+    addons.push(addon.id);
+    const details=async()=>(await api.get(`/api/v1/products/${p.id}`)).body.product.addons;
+    assert.deepEqual(await details(),[]);
+
+    const blocked=await buy(alice,[{...line(p),addonIds:[addon.id]}],{phoneNumber:"+201000000000"});
+    assert.equal(blocked.status,409);
+    assert.equal(blocked.body.message,"Add-ons are currently unavailable.");
+
+    try {
+      const enabled=await setAddonFeatureEnabled(true);
+      assert.equal(enabled.status,200,JSON.stringify(enabled.body));
+      assert.equal(enabled.body.enabled,true);
+      assert.ok((await details()).some(item=>item.id===addon.id));
+      const priced=await quote([{...line(p),addonIds:[addon.id]}]);
+      assert.equal(priced.status,200,JSON.stringify(priced.body));
+
+      const disabled=await setAddonFeatureEnabled(false);
+      assert.equal(disabled.status,200,JSON.stringify(disabled.body));
+      assert.equal(disabled.body.enabled,false);
+      assert.deepEqual(await details(),[]);
+      const rejected=await quote([{...line(p),addonIds:[addon.id]}]);
+      assert.equal(rejected.status,409);
+      assert.equal(rejected.body.message,"Add-ons are currently unavailable.");
+    } finally {
+      await setAddonFeatureEnabled(true);
+    }
+  });
 
   test("contact submissions are stored with normalized email addresses", async () => {
     const email = `Contact-${randomUUID()}@Example.test`;
