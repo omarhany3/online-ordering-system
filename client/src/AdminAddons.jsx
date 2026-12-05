@@ -1,0 +1,130 @@
+import {useCallback,useEffect,useState} from "react";
+import {Link} from "react-router-dom";
+import {useTranslation} from "react-i18next";
+import {Eye,EyeOff,Pencil,Plus,Trash2} from "lucide-react";
+import {api,money} from "./api";
+import ScrollReveal from "./ScrollReveal";
+import {clearLocalizedValidity,localizeApiError,setLocalizedValidity} from "./translationUtils";
+
+const emptyAddon={name:"",description:"",price:"",imageUrl:"",availableForAll:true,productIds:[]};
+
+export default function AdminAddons({user}){
+ const{t}=useTranslation();
+ const[addons,setAddons]=useState([]),[products,setProducts]=useState([]);
+ const[form,setForm]=useState(emptyAddon),[editingId,setEditingId]=useState(null);
+ const[loading,setLoading]=useState(true),[busy,setBusy]=useState(false);
+ const[error,setError]=useState(""),[notice,setNotice]=useState("");
+
+ const load=useCallback(async()=>{
+  setLoading(true);setError("");
+  try{
+   const[addonData,productData]=await Promise.all([api("/addons/all"),api("/products/all")]);
+   setAddons(addonData.items);setProducts(productData.items);
+  }catch(e){setError(e.message)}
+  finally{setLoading(false)}
+ },[]);
+ useEffect(()=>{if(user?.role==="ADMIN")load();else setLoading(false)},[load,user]);
+
+ if(user?.role!=="ADMIN")return <section className="section page-section workspace-page"><div className="page-heading"><p className="eyebrow">{t("workspace.eyebrow")}</p><ScrollReveal as="h1">{t("addons.manageTitle")}</ScrollReveal></div><p>{t("workspace.adminRequired")} <Link to="/login">{t("adminMenu.signIn")}</Link></p></section>;
+
+ function resetForm(){
+  setEditingId(null);
+  setForm(emptyAddon);
+ }
+ async function saveAddon(event){
+  event.preventDefault();setBusy(true);setError("");setNotice("");
+  const data={
+   name:form.name,
+   description:form.description,
+   price:Number(form.price),
+   availableForAll:form.availableForAll,
+   productIds:form.availableForAll?[]:form.productIds,
+  };
+  if(form.imageUrl.trim())data.imageUrl=form.imageUrl.trim();
+  else if(editingId)data.imageUrl=null;
+  try{
+   await api(editingId?`/addons/${editingId}`:"/addons",{method:editingId?"PATCH":"POST",body:JSON.stringify(data)});
+   resetForm();setNotice(editingId?"saved":"created");await load();
+  }catch(e){setError(e.message)}
+  finally{setBusy(false)}
+ }
+ async function toggleActive(addon){
+  setBusy(true);setError("");setNotice("");
+  try{
+   await api(`/addons/${addon.id}`,{method:"PATCH",body:JSON.stringify({active:!addon.active})});
+   setNotice(addon.active?"disabled":"enabled");await load();
+  }catch(e){setError(e.message)}
+  finally{setBusy(false)}
+ }
+ async function removeAddon(addon){
+  if(!window.confirm(t("addons.deleteConfirm",{name:addon.name})))return;
+  setBusy(true);setError("");setNotice("");
+  try{
+   await api(`/addons/${addon.id}`,{method:"DELETE"});
+   if(editingId===addon.id)resetForm();
+   setNotice("deleted");await load();
+  }catch(e){setError(e.message)}
+  finally{setBusy(false)}
+ }
+ function editAddon(addon){
+  setEditingId(addon.id);
+  setForm({
+   name:addon.name,
+   description:addon.description||"",
+   price:String(addon.price),
+   imageUrl:addon.imageUrl||"",
+   availableForAll:addon.availableForAll,
+   productIds:addon.productAssignments.map(assignment=>assignment.productId),
+  });
+  window.scrollTo({top:0,behavior:"smooth"});
+ }
+ function toggleProduct(productId,checked){
+  setForm(current=>({...current,productIds:checked
+   ?[...current.productIds,productId]
+   :current.productIds.filter(id=>id!==productId)}));
+ }
+
+ return <section className="section page-section workspace-page">
+  <div className="page-heading"><p className="eyebrow">{t("addons.eyebrow")}</p><ScrollReveal as="h1">{t("addons.manageTitle")}</ScrollReveal><ScrollReveal as="p" delay={70}>{t("addons.description")}</ScrollReveal></div>
+  {error&&<p className="error" role="alert">{localizeApiError(error,t)}</p>}
+  {notice&&<p className="success-message" role="status">{t(`addons.${notice}`)}</p>}
+  {loading?<p className="status-message" role="status">{t("addons.loading")}</p>:<>
+   <div className="addon-admin-layout">
+    <form className="form-card addon-admin-form" onSubmit={saveAddon} onInvalid={event=>setLocalizedValidity(event,t)} onInput={clearLocalizedValidity} aria-busy={busy}>
+     <ScrollReveal as="h2">{editingId?t("addons.edit"):t("addons.create")}</ScrollReveal>
+     <label>{t("addons.name")}<input required minLength={2} maxLength={120} placeholder={t("addons.exampleName")} value={form.name} onChange={event=>setForm(current=>({...current,name:event.target.value}))}/></label>
+     <label>{t("addons.descriptionLabel")}<textarea maxLength={2000} value={form.description} onChange={event=>setForm(current=>({...current,description:event.target.value}))}/></label>
+     <label>{t("addons.additionalPrice")}<input required type="number" min="0" max="99999999.99" step="0.01" value={form.price} onChange={event=>setForm(current=>({...current,price:event.target.value}))}/></label>
+     <label>{t("addons.imageUrl")}<input type="url" maxLength={2048} value={form.imageUrl} onChange={event=>setForm(current=>({...current,imageUrl:event.target.value}))}/></label>
+     <fieldset className="addon-scope-options">
+      <legend>{t("addons.availability")}</legend>
+      <label><input type="radio" name="addon-scope" checked={form.availableForAll} onChange={()=>setForm(current=>({...current,availableForAll:true,productIds:[]}))}/>{t("addons.availableForAll")}</label>
+      <label><input type="radio" name="addon-scope" checked={!form.availableForAll} onChange={()=>setForm(current=>({...current,availableForAll:false}))}/>{t("addons.selectedProducts")}</label>
+     </fieldset>
+     {!form.availableForAll&&<fieldset className="addon-products-fieldset">
+      <legend>{t("addons.selectProducts")}</legend>
+      {!products.length?<p className="summary-note">{t("addons.noProducts")}</p>:<div className="addon-product-options">{products.map(product=><label key={product.id} dir="auto">
+       <input type="checkbox" checked={form.productIds.includes(product.id)} onChange={event=>toggleProduct(product.id,event.target.checked)}/>
+       <span>{product.name}</span>
+      </label>)}</div>}
+     </fieldset>}
+     <div className="form-actions"><button className="button button--primary" disabled={busy||(!form.availableForAll&&!form.productIds.length)}>{!editingId&&<Plus size={16}/>} {editingId?t("common.save"):t("addons.create")}</button>
+      {editingId&&<button className="button button--outline" type="button" disabled={busy} onClick={resetForm}>{t("adminMenu.cancelEdit")}</button>}
+     </div>
+    </form>
+    <div className="addon-admin-list">
+     {!addons.length?<p className="empty-state">{t("addons.empty")}</p>:addons.map(addon=><article className="addon-admin-card" key={addon.id}>
+      <div className="addon-admin-card__header"><div><h2 dir="auto">{addon.name}</h2><p>{t("addons.additionalPrice")}: {money(addon.price)}</p></div><span className={addon.active?"availability":"availability availability--unavailable"}>{t(addon.active?"addons.active":"addons.inactive")}</span></div>
+      {addon.description&&<p className="addon-admin-card__description" dir="auto">{addon.description}</p>}
+      <p className="addon-admin-card__scope">{addon.availableForAll?t("addons.availableForAll"):t("addons.assignedProducts",{products:addon.productAssignments.map(assignment=>assignment.product.name).join(", ")})}</p>
+      <div className="addon-admin-card__actions"><button className="button button--outline button--compact" type="button" disabled={busy} onClick={()=>editAddon(addon)}><Pencil size={15}/>{t("common.edit")}</button>
+       <button className="button button--quiet button--compact" type="button" disabled={busy} onClick={()=>toggleActive(addon)}>{addon.active?<><EyeOff size={15}/>{t("addons.disable")}</>:<><Eye size={15}/>{t("addons.enable")}</>}</button>
+       <button className="button button--quiet button--compact button--danger" type="button" disabled={busy} onClick={()=>removeAddon(addon)}><Trash2 size={15}/>{t("common.delete")}</button>
+      </div>
+     </article>)}
+    </div>
+   </div>
+   <p className="summary-note">{t("addons.snapshotNote")}</p>
+  </>}
+ </section>;
+}

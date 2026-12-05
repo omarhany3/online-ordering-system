@@ -24,6 +24,7 @@ if (!url) {
   const {transactionHmac} = require("../src/paymob");
   const run = randomUUID();
   const products = [];
+  const addons = [];
   const coupons = [];
   const extraZones = [];
   const contactMessages = [];
@@ -55,6 +56,7 @@ if (!url) {
         await db.order.deleteMany({where:{userId}});
         await db.user.deleteMany({where:{id:userId}});
       }
+      if (addons.length) await db.addon.deleteMany({where:{id:{in:addons}}});
       if (coupons.length) await db.coupon.deleteMany({where:{id:{in:coupons}}});
       if (extraZones.length) await db.deliveryZone.deleteMany({where:{id:{in:extraZones}}});
       if (products.length) await db.product.deleteMany({where:{id:{in:products}}});
@@ -119,6 +121,12 @@ if (!url) {
     .set("Authorization", `Bearer ${sign(admin)}`).send(data);
   const editProduct = (id, data) => api.patch(`/api/v1/products/${id}`)
     .set("Authorization", `Bearer ${sign(admin)}`).send(data);
+  const createAddon = data => api.post("/api/v1/addons")
+    .set("Authorization", `Bearer ${sign(admin)}`).send(data);
+  const editAddon = (id, data) => api.patch(`/api/v1/addons/${id}`)
+    .set("Authorization", `Bearer ${sign(admin)}`).send(data);
+  const deleteAddon = id => api.delete(`/api/v1/addons/${id}`)
+    .set("Authorization", `Bearer ${sign(admin)}`);
   async function createCoupon({code=`TEST${randomUUID().replaceAll("-","").slice(0,12)}`,discountType="PERCENTAGE",discountValue=10,expiresAt=new Date(Date.now()+86400000),maxUses=null,active=true}={}) {
     const coupon=await db.coupon.create({data:{code,discountType,discountValue,expiresAt,maxUses,active}});
     coupons.push(coupon.id);
@@ -167,6 +175,135 @@ if (!url) {
     const mostOrdered = await listing("most_ordered");
     assert.equal(mostOrdered.status, 200);
     assert.deepEqual(mostOrdered.body.items.slice(0, 3).map(item => item.id), [popular.id, middle.id, cheapest.id]);
+  });
+
+  test("administrators create global add-ons that also appear on products created later", async()=>{
+    const response=await createAddon({
+      name:`Global extra ${run}`,price:"25.00",availableForAll:true,productIds:[],
+    });
+    assert.equal(response.status,201,JSON.stringify(response.body));
+    const addon=response.body.addon;
+    addons.push(addon.id);
+    const existing=await product(5);
+    const future=await product(5);
+    for(const item of [existing,future]){
+      const details=await api.get(`/api/v1/products/${item.id}`);
+      assert.equal(details.status,200,JSON.stringify(details.body));
+      assert.ok(details.body.product.addons.some(candidate=>candidate.id===addon.id));
+    }
+  });
+
+  test("product-specific add-ons only appear on assigned products and assignments can change", async()=>{
+    const selected=await product(5),other=await product(5),unassigned=await product(5);
+    const response=await createAddon({
+      name:`Selected extra ${run}`,price:"12.50",availableForAll:false,productIds:[selected.id,other.id],
+    });
+    assert.equal(response.status,201,JSON.stringify(response.body));
+    const addon=response.body.addon;
+    addons.push(addon.id);
+    assert.equal(addon.productAssignments.length,2);
+    const details=async p=>(await api.get(`/api/v1/products/${p.id}`)).body.product.addons;
+    assert.ok((await details(selected)).some(item=>item.id===addon.id));
+    assert.ok((await details(other)).some(item=>item.id===addon.id));
+    assert.ok(!(await details(unassigned)).some(item=>item.id===addon.id));
+
+    const updated=await editAddon(addon.id,{availableForAll:false,productIds:[other.id]});
+    assert.equal(updated.status,200,JSON.stringify(updated.body));
+    assert.ok(!(await details(selected)).some(item=>item.id===addon.id));
+    assert.ok((await details(other)).some(item=>item.id===addon.id));
+    const rejected=await buy(alice,[{...line(selected),addonIds:[addon.id]}]);
+    assert.equal(rejected.status,409);
+    assert.equal(rejected.body.message,"A selected add-on is not available for this product.");
+  });
+
+  test("inactive add-ons are hidden and rejected during order pricing", async()=>{
+    const p=await product(5);
+    const created=await createAddon({name:`Inactive extra ${run}`,price:10,availableForAll:true,productIds:[]});
+    assert.equal(created.status,201,JSON.stringify(created.body));
+    const addon=created.body.addon;
+    addons.push(addon.id);
+    assert.equal((await editAddon(addon.id,{active:false})).status,200);
+    const details=await api.get(`/api/v1/products/${p.id}`);
+    assert.ok(!details.body.product.addons.some(item=>item.id===addon.id));
+    const response=await buy(alice,[{...line(p),addonIds:[addon.id]}]);
+    assert.equal(response.status,409);
+    assert.equal(response.body.message,"A selected add-on is no longer available.");
+  });
+
+  test("selected add-ons are validated from the database, snapshotted, and included in order totals", async()=>{
+    const p=await product(5);
+    const created=await createAddon({name:`Cheese ${run}`,price:"25.00",availableForAll:true,productIds:[]});
+    assert.equal(created.status,201,JSON.stringify(created.body));
+    const addon=created.body.addon;
+    addons.push(addon.id);
+    const selected=[{...line(p),addonIds:[addon.id]}];
+    const priced=await quote(selected);
+    assert.equal(priced.status,200,JSON.stringify(priced.body));
+    assert.equal(Number(priced.body.quote.subtotal),125.15);
+    const response=await buy(alice,selected);
+    assert.equal(response.status,201,JSON.stringify(response.body));
+    const item=response.body.order.items[0];
+    assert.equal(Number(item.unitPrice),100.15);
+    assert.equal(Number(item.lineTotal),125.15);
+    assert.equal(item.addons.length,1);
+    assert.equal(item.addons[0].name,addon.name);
+    assert.equal(Number(item.addons[0].price),25);
+    assert.equal(Number(response.body.order.subtotal),125.15);
+    assert.equal(Number(response.body.order.total),150.15);
+  });
+
+  test("different add-on selections remain separate cart lines and share product stock limits", async()=>{
+    const first=await createAddon({name:`First extra ${run}`,price:25,availableForAll:true,productIds:[]});
+    const second=await createAddon({name:`Second extra ${run}`,price:15,availableForAll:true,productIds:[]});
+    assert.equal(first.status,201,JSON.stringify(first.body));
+    assert.equal(second.status,201,JSON.stringify(second.body));
+    addons.push(first.body.addon.id,second.body.addon.id);
+    const p=await product(5);
+    const items=[
+      {productId:p.id,quantity:2,addonIds:[first.body.addon.id]},
+      {productId:p.id,quantity:3,addonIds:[second.body.addon.id]},
+    ];
+    const placed=await buy(alice,items);
+    assert.equal(placed.status,201,JSON.stringify(placed.body));
+    assert.equal(placed.body.order.items.length,2);
+    assert.notEqual(placed.body.order.items[0].addons[0].addonId,placed.body.order.items[1].addons[0].addonId);
+
+    const limited=await product(5);
+    const overLimit=await buy(bob,[
+      {productId:limited.id,quantity:3,addonIds:[first.body.addon.id]},
+      {productId:limited.id,quantity:3,addonIds:[second.body.addon.id]},
+    ]);
+    assert.equal(overLimit.status,409);
+    assert.equal(await stock(limited),5);
+  });
+
+  test("historical add-on snapshots survive edits and deletion", async()=>{
+    const p=await product(5);
+    const created=await createAddon({name:`Original extra ${run}`,price:"18.00",availableForAll:true,productIds:[]});
+    assert.equal(created.status,201,JSON.stringify(created.body));
+    const addon=created.body.addon;
+    addons.push(addon.id);
+    const placed=await buy(alice,[{...line(p),addonIds:[addon.id]}]);
+    assert.equal(placed.status,201,JSON.stringify(placed.body));
+    const orderItemId=placed.body.order.items[0].id;
+    const changed=await editAddon(addon.id,{name:`Updated extra ${run}`,price:30});
+    assert.equal(changed.status,200,JSON.stringify(changed.body));
+    let snapshot=await db.orderItemAddon.findFirstOrThrow({where:{orderItemId}});
+    assert.equal(snapshot.name,addon.name);
+    assert.equal(Number(snapshot.price),18);
+    assert.equal((await deleteAddon(addon.id)).status,200);
+    snapshot=await db.orderItemAddon.findFirstOrThrow({where:{orderItemId}});
+    assert.equal(snapshot.addonId,null);
+    assert.equal(snapshot.name,addon.name);
+    assert.equal(Number(snapshot.price),18);
+  });
+
+  test("products without add-ons keep their original price and order behavior", async()=>{
+    const p=await product(2);
+    const response=await buy(alice,[line(p)]);
+    assert.equal(response.status,201,JSON.stringify(response.body));
+    assert.deepEqual(response.body.order.items[0].addons,[]);
+    assert.equal(Number(response.body.order.subtotal),100.15);
   });
 
   test("checkout persists the order and reserves stock without deducting it before confirmation", async () => {

@@ -11,13 +11,20 @@ class OrderError extends Error {
   }
 }
 
-const itemsInput = z.array(z.object({
+const itemInput = z.object({
     productId: z.string().uuid().transform(id => id.toLowerCase()),
     quantity: z.number().int().min(1).max(30),
-  })).min(1).max(100).refine(
-    items => new Set(items.map(item => item.productId)).size === items.length,
-    "Combine duplicate products into one cart line",
-  );
+    addonIds: z.array(z.string().uuid().transform(id => id.toLowerCase())).max(20).default([]).transform(ids => ids.sort()),
+  }).strict().superRefine((item, context) => {
+    if (new Set(item.addonIds).size !== item.addonIds.length) {
+      context.addIssue({code:"custom",path:["addonIds"],message:"An add-on can only be selected once per product."});
+    }
+  });
+const lineKey = item => `${item.productId}:${item.addonIds.join(",")}`;
+const itemsInput = z.array(itemInput).min(1).max(100).refine(
+  items => new Set(items.map(lineKey)).size === items.length,
+  "Combine identical product and add-on selections into one cart line",
+);
 const couponCodeInput = z.string().trim().max(32).transform(code => code.toUpperCase()).optional();
 const quoteInput = z.object({
   items:itemsInput,
@@ -51,7 +58,52 @@ const statusInput = z.object({
   status:z.enum(["CONFIRMED", "PREPARING", "READY", "OUT_FOR_DELIVERY", "DELIVERED", "CANCELLED"]),
 });
 const transaction = fn => db.$transaction(fn, {isolationLevel:"ReadCommitted"});
-const byProduct = (a, b) => a.productId.localeCompare(b.productId);
+const byProduct = (a, b) => a.productId.localeCompare(b.productId) ||
+  a.addonIds.join(",").localeCompare(b.addonIds.join(","));
+function requestedQuantities(items) {
+  const quantities = new Map();
+  for (const item of items) quantities.set(item.productId, (quantities.get(item.productId) ?? 0) + item.quantity);
+  return quantities;
+}
+async function selectedAddons(tx, items) {
+  const addonIds = [...new Set(items.flatMap(item => item.addonIds))];
+  if (!addonIds.length) return new Map(items.map(item => [lineKey(item), []]));
+  await tx.$queryRaw`
+    SELECT "id" FROM "Addon"
+    WHERE "id" IN (${Prisma.join(addonIds)})
+    FOR SHARE
+  `;
+  const addons = await tx.addon.findMany({where:{id:{in:addonIds}}});
+  const addonById = new Map(addons.map(addon => [addon.id, addon]));
+  if (addons.length !== addonIds.length || addons.some(addon => !addon.active)) {
+    throw new OrderError(409, "A selected add-on is no longer available.");
+  }
+  const productIds = [...new Set(items.map(item => item.productId))];
+  const assignments = await tx.productAddon.findMany({
+    where:{addonId:{in:addonIds},productId:{in:productIds}},
+    select:{productId:true,addonId:true},
+  });
+  const assigned = new Set(assignments.map(item => `${item.productId}:${item.addonId}`));
+  const result = new Map();
+  for (const item of items) {
+    const addonsForLine = item.addonIds.map(id => addonById.get(id));
+    if (addonsForLine.some(addon =>
+      !addon.availableForAll && !assigned.has(`${item.productId}:${addon.id}`))) {
+      throw new OrderError(409, "A selected add-on is not available for this product.");
+    }
+    result.set(lineKey(item), addonsForLine);
+  }
+  return result;
+}
+function pricedLine(item, product, addons) {
+  const addonTotal = addons.reduce((sum, addon) => sum.plus(addon.price), new Prisma.Decimal(0));
+  return {
+    ...item,
+    unitPrice:product.price,
+    lineTotal:product.price.plus(addonTotal).times(item.quantity),
+    addons:{create:addons.map(addon => ({addonId:addon.id,name:addon.name,price:addon.price}))},
+  };
+}
 const lockProduct = (tx, id) => tx.$queryRaw`
   SELECT "id", "available", "stock", "inventoryMode", "price"
   FROM "Product"
@@ -98,10 +150,12 @@ function quote(input) {
   const data = quoteInput.parse(input);
   return transaction(async tx => {
     const products = await tx.product.findMany({
-      where:{id:{in:data.items.map(item=>item.productId)}},
+      where:{id:{in:[...new Set(data.items.map(item=>item.productId))]}},
       select:{id:true,available:true,stock:true,inventoryMode:true,price:true},
     });
     const productById = new Map(products.map(product=>[product.id,product]));
+    const addonsByLine = await selectedAddons(tx, data.items);
+    const quantities = requestedQuantities(data.items);
     const trackedIds = products.filter(product=>product.inventoryMode==="TRACK_STOCK").map(product=>product.id);
     const reservations = trackedIds.length ? await tx.orderItem.groupBy({
       by:["productId"],
@@ -109,21 +163,21 @@ function quote(input) {
       _sum:{quantity:true},
     }) : [];
     const reservedByProduct = new Map(reservations.map(item=>[item.productId,item._sum.quantity??0]));
-    const lines = [];
-    for (const item of data.items.sort(byProduct)) {
-      const product = productById.get(item.productId);
+    for (const [productId, quantity] of quantities) {
+      const product = productById.get(productId);
       if (!product) throw new OrderError(404, "Product not found");
       if (!product.available) {
         throw new OrderError(409, "A product in your basket is no longer available.");
       }
       if (product.inventoryMode === "TRACK_STOCK") {
-        const reserved = reservedByProduct.get(item.productId)??0;
-        if (product.stock - reserved < item.quantity) {
+        const reserved = reservedByProduct.get(productId)??0;
+        if (product.stock - reserved < quantity) {
           throw new OrderError(409, "Insufficient stock. Review your basket and try again.");
         }
       }
-      lines.push({productId:item.productId,quantity:item.quantity,unitPrice:product.price,lineTotal:product.price.times(item.quantity)});
     }
+    const lines = data.items.sort(byProduct).map(item =>
+      pricedLine(item, productById.get(item.productId), addonsByLine.get(lineKey(item))));
     const subtotal = lines.reduce((sum,line)=>sum.plus(line.lineTotal),new Prisma.Decimal(0));
     const pricing = await getOrderPricing(tx,subtotal,data.deliveryZoneId,data.couponCode);
     return {
@@ -144,10 +198,11 @@ function checkout(userId, input) {
     const customer = await tx.user.findUnique({where:{id:userId}, select:{role:true}});
     if (customer?.role !== "CUSTOMER") throw new OrderError(403, "Customer account required");
     await tx.user.update({where:{id:userId},data:{phone:data.phoneNumber}});
-    const lines = [];
+    const addonsByLine = await selectedAddons(tx, data.items);
+    const quantities = requestedQuantities(data.items);
+    const productsById = new Map();
     // Product locks serialize pending reservations and confirmations.
-    for (const item of data.items.sort(byProduct)) {
-      const {productId:id, quantity} = item;
+    for (const [id, quantity] of [...quantities].sort(([a],[b]) => a.localeCompare(b))) {
       const [product] = await lockProduct(tx, id);
       if (!product) throw new OrderError(404, "Product not found");
       if (!product.available) {
@@ -159,8 +214,10 @@ function checkout(userId, input) {
           throw new OrderError(409, "Insufficient stock. Review your basket and try again.");
         }
       }
-      lines.push({...item, unitPrice:product.price, lineTotal:product.price.times(quantity)});
+      productsById.set(id, product);
     }
+    const lines = data.items.sort(byProduct).map(item =>
+      pricedLine(item, productsById.get(item.productId), addonsByLine.get(lineKey(item))));
     const subtotal = lines.reduce((sum, line) => sum.plus(line.lineTotal), new Prisma.Decimal(0));
     const pricing = await getOrderPricing(tx,subtotal,data.deliveryZoneId,data.couponCode,true);
     const orderNumber = `FO-${randomUUID()}`;
@@ -174,7 +231,7 @@ function checkout(userId, input) {
         items:{create:lines},
         payment:{create:{method:data.paymentMethod, amount:pricing.total}},
       },
-      include:{items:{include:{product:true}}, payment:true, address:true, deliveryZone:true},
+      include:{items:{include:{product:true,addons:true}}, payment:true, address:true, deliveryZone:true},
     });
     if (pricing.coupon) {
       await tx.coupon.update({where:{id:pricing.coupon.id},data:{usedCount:{increment:1}}});
