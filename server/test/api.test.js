@@ -48,6 +48,40 @@ test("delivery area and coupon admin routes require authentication",async()=>{
  assert.equal((await request(app).post("/api/v1/delivery-zones").send({})).status,401);
  assert.equal((await request(app).post("/api/v1/coupons").send({})).status,401);
 });
+test("add-on management requires administrator authorization",async()=>{
+ assert.equal((await request(app).get("/api/v1/addons/all")).status,401);
+ assert.equal((await request(app).post("/api/v1/addons").send({})).status,401);
+ for(const role of ["CUSTOMER","STAFF"]){
+  assert.equal((await request(app).get("/api/v1/addons/all").set("Authorization",bearer(role))).status,403);
+  assert.equal((await request(app).post("/api/v1/addons").set("Authorization",bearer(role)).send({})).status,403);
+  assert.equal((await request(app).patch("/api/v1/addons/8f12450c-b269-4a2c-b44a-968caa1a22d1").set("Authorization",bearer(role)).send({active:false})).status,403);
+  assert.equal((await request(app).delete("/api/v1/addons/8f12450c-b269-4a2c-b44a-968caa1a22d1").set("Authorization",bearer(role))).status,403);
+ }
+});
+test("administrator can create one add-on assigned to multiple products",async()=>{
+ const productIds=["3b1f3297-f2d5-4c62-9aa4-b781c064ed42","d0c125c3-85b5-48ac-bbad-dce5e88f98de"];
+ const addonId="4d439f50-3a4c-4c3b-9bb4-2b9ec173dca1";
+ const original=db.$transaction;
+ let createCount=0,createdData;
+ const tx={
+  product:{findMany:async({where})=>where.id.in.map(id=>({id}))},
+  addon:{create:async({data})=>{
+   createCount++;createdData=data;
+   return {id:addonId,...data,productAssignments:data.productAssignments.create.map(({productId})=>({productId}))};
+  }},
+ };
+ db.$transaction=async callback=>callback(tx);
+ try{
+  const response=await request(app).post("/api/v1/addons").set("Authorization",bearer("ADMIN")).send({
+   name:"Extra Cheese",description:"Cheddar",price:25,availableForAll:false,productIds,
+  });
+  assert.equal(response.status,201,JSON.stringify(response.body));
+  assert.equal(createCount,1);
+  assert.equal(createdData.productAssignments.create.length,2);
+  assert.equal(response.body.addon.id,addonId);
+  assert.equal(response.body.addon.productAssignments.length,2);
+ }finally{db.$transaction=original}
+});
 test("order creation requires authentication",async()=>assert.equal((await request(app).post("/api/v1/orders").send({})).status,401));
 test("public Paymob webhook rejects an invalid signature",async()=>{
  const response=await request(app).post("/api/v1/paymob/webhook?hmac=invalid").send({obj:{}});
@@ -137,3 +171,17 @@ test("most-ordered product listing uses aggregate order ranking and preserves it
 test("staff order listing validates status filters before database access",async()=>assert.equal((await request(app).get("/api/v1/orders?status=UNKNOWN").set("Authorization",bearer("STAFF"))).status,400));
 test("checkout rejects an empty cart before database access",async()=>assert.equal((await request(app).post("/api/v1/orders").set("Authorization",bearer("CUSTOMER")).send({items:[],address:{street:"10 Test Street",city:"Cairo"},paymentMethod:"CASH"})).status,400));
 test("order quote validates empty carts before database access",async()=>assert.equal((await request(app).post("/api/v1/orders/quote").send({items:[]})).status,400));
+test("order items reject client-supplied prices and duplicate add-on selections before database access",async()=>{
+ const productId="8f12450c-b269-4a2c-b44a-968caa1a22d1";
+ const addonIds=["37d0f9f0-d8d1-4a80-81eb-2c2cb75cd7e4","3d07c66e-3c72-43f3-a38e-d636035bc182"];
+ const quote=items=>request(app).post("/api/v1/orders/quote").send({
+  items,deliveryZoneId:"36d20521-b6c1-4a37-9f7d-1a44e4505aa4",
+ });
+ assert.equal((await quote([{productId,quantity:1,price:0,addonIds:[]}])).status,400);
+ assert.equal((await quote([{productId,quantity:1,addonIds:["not-a-uuid"]}])).status,400);
+ assert.equal((await quote([{productId,quantity:1,addonIds:[addonIds[0],addonIds[0]]}])).status,400);
+ assert.equal((await quote([
+  {productId,quantity:1,addonIds},
+  {productId,quantity:1,addonIds:[...addonIds].reverse()},
+ ])).status,400);
+});

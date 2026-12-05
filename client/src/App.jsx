@@ -4,6 +4,7 @@ import{ArrowLeft,ArrowRight,ArrowUpRight,Check,ChevronDown,ClipboardList,Clock3,
 import{useTranslation}from"react-i18next";
 import{io}from"socket.io-client";
 import{api,user,save,clear,formatNumber,money,token}from"./api";
+import{cartItemTotal,cartLineKey,cartOrderItems,mergeCartItem}from"./cart-utils";
 import ScrollReveal from"./ScrollReveal";
 import{localizeApiError,localizeNotification,localizedStatus,setLocalizedValidity,clearLocalizedValidity}from"./translationUtils";
 const nextOrderStatuses={PENDING:["CONFIRMED","CANCELLED"],CONFIRMED:["PREPARING","CANCELLED"],PREPARING:["READY"],READY:["OUT_FOR_DELIVERY","DELIVERED"],OUT_FOR_DELIVERY:["DELIVERED"],DELIVERED:[],CANCELLED:[]};
@@ -12,6 +13,7 @@ const productCanBeOrdered=product=>product.inventoryMode==="ALWAYS_AVAILABLE"||N
 const loadAdminMenu=()=>import("./AdminMenu");
 const AdminMenu=lazy(loadAdminMenu);
 const AdminSettings=lazy(()=>import("./AdminSettings"));
+const AdminAddons=lazy(()=>import("./AdminAddons"));
 export default function App(){
  const{t,i18n}=useTranslation();
  const location=useLocation();
@@ -27,6 +29,12 @@ export default function App(){
  const[languageOpen,setLanguageOpen]=useState(false);
  const languageRef=useRef(null);
  const nav=useNavigate();
+ useLayoutEffect(()=>{
+  const hash=location.hash.slice(1);
+  const target=hash?document.getElementById(decodeURIComponent(hash)):null;
+  if(target){target.scrollIntoView({block:"start"});return}
+  window.scrollTo({top:0,left:0,behavior:"instant"});
+ },[location.key,location.pathname,location.search,location.hash]);
  useEffect(()=>{localStorage.setItem("cart",JSON.stringify(cart))},[cart]);
  useEffect(()=>{const onExpired=()=>setU(null);window.addEventListener("session:expired",onExpired);return()=>window.removeEventListener("session:expired",onExpired)},[]);
  useEffect(()=>{
@@ -73,12 +81,12 @@ export default function App(){
   return()=>document.removeEventListener("pointerdown",closeOnOutsideClick);
  },[languageOpen]);
  useEffect(()=>{if(!token())return;const socket=io(import.meta.env.VITE_SOCKET_URL||"http://localhost:5000",{auth:{token:token()}});socket.on("notification",n=>setNotice({message:n.message}));socket.on("order:update",n=>setNotice({message:n.message}));return()=>socket.disconnect()},[u]);
- const addToCart=useCallback(product=>{
+ const addToCart=useCallback((product,selectedAddons=[])=>{
   const current=cartRef.current;
-  const existing=current.find(item=>item.id===product.id);
+  const currentQuantity=current.filter(item=>item.id===product.id).reduce((sum,item)=>sum+item.quantity,0);
   const maxQuantity=productOrderLimit(product);
-  if((existing?.quantity||0)>=maxQuantity){setNotice({key:maxQuantity>=30?"cart.maxQuantity":"cart.stockLimit"});return}
-  const next=existing?current.map(item=>item.id===product.id?{...item,quantity:item.quantity+1}:item):[...current,{...product,quantity:1}];
+  if(currentQuantity>=maxQuantity){setNotice({key:maxQuantity>=30?"cart.maxQuantity":"cart.stockLimit"});return}
+  const next=mergeCartItem(current,product,selectedAddons);
   cartRef.current=next;
   setCart(next);
  },[]);
@@ -109,7 +117,7 @@ export default function App(){
   {notice&&<div className="notice" role="status"><span>{notice.key?t(notice.key):localizeNotification(notice.message,t)}</span><button className="icon-button" type="button" onClick={()=>setNotice(null)} aria-label={t("navigation.dismissNotification")}><X size={18}/></button></div>}
   <main className="app-main" lang={i18n.resolvedLanguage==="ar"?"ar":"en"} dir={i18n.resolvedLanguage==="ar"?"rtl":"ltr"}>
    <Routes key={location.key}>
-    <Route path="/" element={<Home/>}/>
+    <Route path="/" element={<Home add={addToCart}/>}/>
     <Route path="/menu" element={<Menu add={addToCart}/>}/>
     <Route path="/products/:id" element={<ProductDetails add={addToCart}/>}/>
     <Route path="/contact" element={<Contact/>}/>
@@ -120,6 +128,7 @@ export default function App(){
     <Route path="/dashboard" element={<WorkspaceLayout user={u}><Dashboard u={u}/></WorkspaceLayout>}/>
     <Route path="/admin/menu" element={<WorkspaceLayout user={u}><Suspense fallback={<section className="section page-section workspace-page"><p className="status-message" role="status">{t("common.loading")}</p></section>}><AdminMenu user={u}/></Suspense></WorkspaceLayout>}/>
     <Route path="/admin/settings" element={<WorkspaceLayout user={u}><Suspense fallback={<section className="section page-section workspace-page"><p className="status-message" role="status">{t("common.loading")}</p></section>}><AdminSettings user={u}/></Suspense></WorkspaceLayout>}/>
+    <Route path="/admin/addons" element={<WorkspaceLayout user={u}><Suspense fallback={<section className="section page-section workspace-page"><p className="status-message" role="status">{t("common.loading")}</p></section>}><AdminAddons user={u}/></Suspense></WorkspaceLayout>}/>
     <Route path="/login" element={<Auth mode="login" done={d=>{save(d);setU(d.user);nav("/")}}/>}/>
     <Route path="/register" element={<Auth mode="register" done={d=>{save(d);setU(d.user);nav("/")}}/>}/>
     <Route path="*" element={<NotFound/>}/>
@@ -143,15 +152,15 @@ function WorkspaceLayout({user,children}){
   <aside className="workspace-sidebar" aria-label={t("workspace.navigation")}>
    <p className="eyebrow">{t("workspace.eyebrow")}</p>
    <NavLink to="/manage"><ClipboardList size={17}/>{t("navigation.orders")}</NavLink>
-   {user.role==="ADMIN"&&<><NavLink to="/dashboard"><LayoutDashboard size={17}/>{t("navigation.overview")}</NavLink><NavLink to="/admin/menu"><Package size={17}/>{t("navigation.menuManagement")}</NavLink><NavLink to="/admin/settings"><Settings2 size={17}/>{t("navigation.settings")}</NavLink></>}
+   {user.role==="ADMIN"&&<><NavLink to="/dashboard"><LayoutDashboard size={17}/>{t("navigation.overview")}</NavLink><NavLink to="/admin/menu"><Package size={17}/>{t("navigation.menuManagement")}</NavLink><NavLink to="/admin/addons"><Plus size={17}/>{t("navigation.addons")}</NavLink><NavLink to="/admin/settings"><Settings2 size={17}/>{t("navigation.settings")}</NavLink></>}
   </aside>
   <div className="workspace-content">{children}</div>
  </div>
 }
-function Home(){
+function Home({add}){
   const{t}=useTranslation();
- const[items,S]=useState([]),[error,E]=useState(""),[loading,L]=useState(true);
- useEffect(()=>{api("/products?limit=3").then(d=>S(d.items)).catch(e=>E(e.message)).finally(()=>L(false))},[]);
+ const[items,S]=useState([]),[error,E]=useState(""),[loading,L]=useState(true),[reload,R]=useState(0);
+ useEffect(()=>{let active=true;L(true);E("");api("/products?limit=3&sortBy=most_ordered").then(d=>{if(active)S(d.items)}).catch(e=>{if(active)E(e.message)}).finally(()=>{if(active)L(false)});return()=>{active=false}},[reload]);
  return <>
   <section className="home-hero">
    <div className="home-hero__content">
@@ -160,7 +169,7 @@ function Home(){
      <ScrollReveal as="p" className="home-hero__description" delay={70}>{t("home.description")}</ScrollReveal>
     <div className="hero-actions">
       <Link className="button button--primary" to="/menu">{t("home.browseMenu")} <ArrowUpRight className="directional-icon" size={17}/></Link>
-      <span className="delivery-note"><Truck size={17}/> {t("home.deliveryNote")}</span>
+      <span className="delivery-note"><Truck size={17}/><span>{t("home.deliveryNote")}</span></span>
     </div>
    </div>
    <ScrollReveal as="div" className="home-hero__visual">
@@ -170,37 +179,66 @@ function Home(){
   </section>
   <section className="section home-favourites">
    <div className="section-heading">
-     <div><p className="eyebrow">{t("home.favouritesEyebrow")}</p><ScrollReveal as="h2">{t("home.favouritesTitle")}</ScrollReveal></div>
+     <div className="section-heading__copy"><p className="eyebrow">{t("home.favouritesEyebrow")}</p><ScrollReveal as="h2">{t("home.favouritesTitle")}</ScrollReveal><p>{t("home.favouritesDescription")}</p></div>
      <Link className="text-link" to="/menu">{t("home.seeMenu")} <ArrowRight className="directional-icon" size={16}/></Link>
    </div>
-    {loading?<p className="status-message" role="status">{t("home.loading")}</p>:error?<p className="error" role="alert">{t("home.loadError",{error:localizeApiError(error,t)})}</p>:items.length?<div className="product-grid">{items.map((p,index)=><Card key={p.id} p={p} revealDelay={index*70}/>)}</div>:<p className="empty-state">{t("home.empty")}</p>}
+    {loading?<p className="status-message" role="status">{t("home.loading")}</p>:error?<p className="error" role="alert">{t("home.loadError",{error:localizeApiError(error,t)})} <button className="button button--outline button--compact" onClick={()=>R(value=>value+1)}>{t("common.retry")}</button></p>:items.length?<div className="product-grid">{items.map((p,index)=><Card key={p.id} p={p} add={add} revealDelay={index*70}/>)}</div>:<p className="empty-state">{t("home.empty")}</p>}
+  </section>
+  <section className="section home-why">
+   <div className="home-section-heading"><p className="eyebrow">{t("home.whyEyebrow")}</p><ScrollReveal as="h2">{t("home.whyTitle")}</ScrollReveal></div>
+   <div className="home-benefit-grid">
+    <article className="home-benefit"><span className="home-benefit__icon"><UtensilsCrossed size={19}/></span><h3>{t("home.freshTitle")}</h3><p>{t("home.freshDescription")}</p></article>
+    <article className="home-benefit"><span className="home-benefit__icon"><Check size={19}/></span><h3>{t("home.qualityTitle")}</h3><p>{t("home.qualityDescription")}</p></article>
+    <article className="home-benefit"><span className="home-benefit__icon"><ShoppingBag size={19}/></span><h3>{t("home.orderingTitle")}</h3><p>{t("home.orderingDescription")}</p></article>
+    <article className="home-benefit"><span className="home-benefit__icon"><Truck size={19}/></span><h3>{t("home.deliveryTitle")}</h3><p>{t("home.deliveryDescription")}</p></article>
+   </div>
+  </section>
+  <section className="section home-cta">
+   <div><p className="eyebrow">{t("home.ctaEyebrow")}</p><ScrollReveal as="h2">{t("home.ctaTitle")}</ScrollReveal><p>{t("home.ctaDescription")}</p></div>
+   <Link className="button button--primary" to="/menu">{t("home.ctaButton")} <ArrowUpRight className="directional-icon" size={17}/></Link>
   </section>
  </>
 }
+function ProductImage({src,alt="",className="",width=800,height=600,loading="lazy",fetchPriority="auto"}){
+ const[failed,F]=useState(!src);
+ useEffect(()=>F(!src),[src]);
+ if(failed)return <div className={`product-image-fallback ${className}`.trim()} role={alt?"img":undefined} aria-label={alt||undefined} aria-hidden={alt?undefined:true}><UtensilsCrossed size={27}/><span>fork<span className="brand__amp">&</span>flame</span></div>;
+ return <img className={className} src={src} alt={alt} width={width} height={height} loading={loading} decoding="async" fetchPriority={fetchPriority} onError={()=>F(true)}/>;
+}
 const Card=memo(function Card({p,add,revealDelay=0}){
   const{t}=useTranslation();
+ const available=productCanBeOrdered(p);
  return <ScrollReveal as="article" className="product-card" delay={revealDelay}>
-  <Link className="product-card__image" to={`/products/${p.id}`} tabIndex={-1} aria-hidden="true"><img src={p.imageUrl||"https://images.unsplash.com/photo-1546549032-9571cd6b27df?auto=format&fit=crop&w=800&q=80"} alt="" width="800" height="600" loading="lazy" decoding="async"/></Link>
+  <Link className="product-card__image" to={`/products/${p.id}`} tabIndex={-1} aria-hidden="true"><ProductImage src={p.imageUrl} className="product-card__photo"/></Link>
   <div className="product-card__body">
-    <p className="product-card__category" dir="auto">{p.category?.name||t("products.fromKitchen")}</p>
+    <div className="product-card__meta"><p className="product-card__category" dir="auto">{p.category?.name||t("products.fromKitchen")}</p><span className={available?"product-card__availability":"product-card__availability product-card__availability--unavailable"}>{available?t("products.available"):t("products.outOfStock")}</span></div>
     <h3><Link to={`/products/${p.id}`} dir="auto">{p.name}</Link></h3>
     <p className="product-card__description" dir="auto">{p.description||t("products.fallbackDescription")}</p>
-    <div className="product-card__footer"><strong dir="auto">{money(p.price)}</strong>{add&&<button className="button button--outline button--compact" disabled={!productCanBeOrdered(p)} onClick={()=>add(p)}>{productCanBeOrdered(p)?<><Plus size={16}/>{t("products.add")}</>:t("products.outOfStock")}</button>}</div>
+    <div className="product-card__footer"><strong dir="auto">{money(p.price)}</strong>{add&&<button className="button button--primary button--compact" aria-label={`${t("products.addToCart")}: ${p.name}`} disabled={!available} onClick={()=>add(p)}>{available?<><Plus size={16}/>{t("products.add")}</>:t("products.outOfStock")}</button>}</div>
   </div>
  </ScrollReveal>
 });
 function Menu({add}){
   const{t}=useTranslation();
- const[items,S]=useState([]),[cats,C]=useState([]),[cat,T]=useState(""),[q,Q]=useState(""),[debouncedQ,DQ]=useState(""),[page,P]=useState(1),[pages,PG]=useState(1),[sortBy,SB]=useState("newest"),[viewMode,V]=useState("grid"),[loading,L]=useState(true),[error,E]=useState(""),[categoryError,CE]=useState(""),[reload,R]=useState(0);
+ const[items,S]=useState([]),[cats,C]=useState([]),[cat,T]=useState(""),[q,Q]=useState(""),[debouncedQ,DQ]=useState(""),[page,P]=useState(1),[pages,PG]=useState(1),[sortBy,SB]=useState("most_ordered"),[viewMode,V]=useState("grid"),[loading,L]=useState(true),[error,E]=useState(""),[categoryError,CE]=useState(""),[reload,R]=useState(0),[unfilteredResult,UR]=useState(null);
  const sortOptions=[
+  {value:"most_ordered",label:t("menu.sortMostOrdered")},
   {value:"newest",label:t("menu.sortNewest")},
   {value:"price_asc",label:t("menu.sortPriceAsc")},
   {value:"price_desc",label:t("menu.sortPriceDesc")},
-  {value:"most_ordered",label:t("menu.sortMostOrdered")},
  ];
  useEffect(()=>{const timer=window.setTimeout(()=>DQ(q),220);return()=>window.clearTimeout(timer)},[q]);
  useEffect(()=>{let active=true;api("/categories").then(d=>{if(active)C(d.categories)}).catch(e=>{if(active)CE(e.message)});return()=>{active=false}},[reload]);
- useEffect(()=>{let active=true;L(true);E("");api(`/products?page=${page}&limit=9&search=${encodeURIComponent(debouncedQ)}${cat?"&categoryId="+cat:""}${sortBy==="newest"?"":"&sortBy="+sortBy}`).then(d=>{if(active){S(d.items);PG(d.pagination.pages)}}).catch(e=>{if(active)E(e.message)}).finally(()=>{if(active)L(false)});return()=>{active=false}},[debouncedQ,cat,page,sortBy,reload]);
+ useEffect(()=>{
+  if(unfilteredResult&&page===1&&!debouncedQ&&unfilteredResult.sortBy===sortBy&&unfilteredResult.reload===reload){
+   S(cat?unfilteredResult.items.filter(p=>p.category?.id===cat):unfilteredResult.items);
+   PG(1);E("");L(false);
+   return;
+  }
+  let active=true;L(true);E("");
+  api(`/products?page=${page}&limit=9&search=${encodeURIComponent(debouncedQ)}${cat?"&categoryId="+cat:""}${sortBy==="newest"?"":"&sortBy="+sortBy}`).then(d=>{if(active){S(d.items);PG(d.pagination.pages);if(!cat&&!debouncedQ)UR(d.pagination.pages===1?{sortBy,reload,items:d.items}:null)}}).catch(e=>{if(active)E(e.message)}).finally(()=>{if(active)L(false)});
+  return()=>{active=false}
+ },[debouncedQ,cat,page,sortBy,reload,unfilteredResult]);
  const loadError=error||categoryError;
  const selectCategory=value=>{T(value);DQ(q);P(1)};
  return <section className="section page-section">
@@ -267,27 +305,39 @@ function Contact(){
 }
 function ProductDetails({add}){
  const{t}=useTranslation();
- const{id}=useParams(),[product,setProduct]=useState(null),[error,setError]=useState(""),[loading,setLoading]=useState(true);
- useEffect(()=>{let active=true;api(`/products/${id}`).then(data=>{if(active)setProduct(data.product)}).catch(e=>{if(active)setError(e.message)}).finally(()=>{if(active)setLoading(false)});return()=>{active=false}},[id]);
+ const{id}=useParams(),[product,setProduct]=useState(null),[error,setError]=useState(""),[loading,setLoading]=useState(true),[selectedAddonIds,setSelectedAddonIds]=useState([]);
+ useEffect(()=>{let active=true;setLoading(true);setError("");api(`/products/${id}`).then(data=>{if(active){setProduct(data.product);setSelectedAddonIds([])}}).catch(e=>{if(active)setError(e.message)}).finally(()=>{if(active)setLoading(false)});return()=>{active=false}},[id]);
  if(loading)return <section className="section page-section"><p className="status-message" role="status">{t("products.loading")}</p></section>;
  if(error)return <section className="section page-section"><p className="error" role="alert">{t("products.loadError",{error:localizeApiError(error,t)})}</p><Link className="text-link" to="/menu">{t("products.backToMenu")} <ArrowLeft className="directional-icon" size={16}/></Link></section>;
+ const availableAddons=product.addons||[];
+ const selectedAddons=availableAddons.filter(addon=>selectedAddonIds.includes(addon.id));
+ const totalPrice=Number(product.price)+selectedAddons.reduce((sum,addon)=>sum+Number(addon.price),0);
  return <section className="section page-section product-detail">
-  <ScrollReveal as="div" className="product-detail__image"><img src={product.imageUrl||"https://images.unsplash.com/photo-1546549032-9571cd6b27df?auto=format&fit=crop&w=1000&q=80"} alt={product.name} width="1000" height="750" fetchPriority="high" decoding="async"/></ScrollReveal>
-  <div className="product-detail__content"><Link className="back-link" to="/menu"><ArrowLeft className="directional-icon" size={16}/>{t("products.backToMenu")}</Link><p className="eyebrow" dir="auto">{product.category?.name||t("products.fromKitchen")}</p><ScrollReveal as="h1" dir="auto">{product.name}</ScrollReveal><ScrollReveal as="p" className="product-detail__description" dir="auto" delay={70}>{product.description||t("products.freshDescription")}</ScrollReveal><p className="product-detail__price" dir="auto">{money(product.price)}</p><p className={productCanBeOrdered(product)?"availability":"availability availability--unavailable"}>{productCanBeOrdered(product)?t("products.available"):t("products.unavailable")}</p><button className="button button--primary" disabled={!productCanBeOrdered(product)} onClick={()=>add(product)}><Plus size={17}/>{productCanBeOrdered(product)?t("products.addToCart"):t("products.outOfStock")}</button></div>
+  <ScrollReveal as="div" className="product-detail__image"><ProductImage src={product.imageUrl} alt={product.name} width={1000} height={750} fetchPriority="high"/></ScrollReveal>
+  <div className="product-detail__content"><Link className="back-link" to="/menu"><ArrowLeft className="directional-icon" size={16}/>{t("products.backToMenu")}</Link><p className="eyebrow" dir="auto">{product.category?.name||t("products.fromKitchen")}</p><ScrollReveal as="h1" dir="auto">{product.name}</ScrollReveal><ScrollReveal as="p" className="product-detail__description" dir="auto" delay={70}>{product.description||t("products.freshDescription")}</ScrollReveal><p className="product-detail__price" dir="auto">{t("products.totalPrice")}: {money(totalPrice)}</p>
+   {!!availableAddons.length&&<fieldset className="addon-choice-group"><legend>{t("addons.title")}</legend>{availableAddons.map(addon=><label className="addon-choice" key={addon.id}>
+    <input type="checkbox" checked={selectedAddonIds.includes(addon.id)} onChange={event=>setSelectedAddonIds(ids=>event.target.checked?[...ids,addon.id]:ids.filter(id=>id!==addon.id))}/>
+    {addon.imageUrl&&<ProductImage src={addon.imageUrl} alt="" className="addon-choice__image" width={100} height={100}/>}
+    <span className="addon-choice__copy"><strong dir="auto">{addon.name}</strong>{addon.description&&<small dir="auto">{addon.description}</small>}</span>
+    <span className="addon-choice__price" dir="auto">+{money(addon.price)}</span>
+   </label>)}</fieldset>}
+   <p className={productCanBeOrdered(product)?"availability":"availability availability--unavailable"}>{productCanBeOrdered(product)?t("products.available"):t("products.unavailable")}</p><button className="button button--primary" disabled={!productCanBeOrdered(product)} onClick={()=>add(product,selectedAddons)}><Plus size={17}/>{productCanBeOrdered(product)?t("products.addToCart"):t("products.outOfStock")}</button></div>
  </section>
 }
 function Cart({cart,setCart,u}){
  const{t}=useTranslation();
- const sub=cart.reduce((sum,p)=>sum+Number(p.price)*p.quantity,0);
+ const sub=cart.reduce((sum,p)=>sum+cartItemTotal(p),0);
  return <section className="section page-section">
   <div className="page-heading"><p className="eyebrow">{t("cart.eyebrow")}</p><ScrollReveal as="h1">{t("cart.title")}</ScrollReveal></div>
   {!cart.length?<div className="empty-state empty-state--boxed"><ShoppingBag size={25}/><h2>{t("cart.emptyTitle")}</h2><p>{t("cart.emptyDescription")}</p><Link className="button button--primary" to="/menu">{t("cart.browseMenu")} <ArrowRight className="directional-icon" size={16}/></Link></div>:
    <div className="cart-layout">
-    <div className="cart-items">{cart.map(p=><article className="cart-item" key={p.id}>
-     <ScrollReveal as="img" src={p.imageUrl||"https://images.unsplash.com/photo-1546549032-9571cd6b27df?auto=format&fit=crop&w=800&q=80"} alt="" width="800" height="600" loading="lazy" decoding="async"/>
-     <div className="cart-item__details"><h2 dir="auto">{p.name}</h2><p dir="auto">{t("cart.priceEach",{price:money(p.price)})}</p><div className="quantity-control" aria-label={t("cart.quantityFor",{name:p.name})}><button className={p.quantity===1?"quantity-control__remove":""} type="button" aria-label={p.quantity===1?t("cart.removeItem",{name:p.name}):t("cart.decrease",{name:p.name})} onClick={()=>setCart(items=>p.quantity===1?items.filter(item=>item.id!==p.id):items.map(item=>item.id===p.id?{...item,quantity:item.quantity-1}:item))}>{p.quantity===1?<Trash2 size={15}/>:<Minus size={15}/>}</button><span dir="ltr" key={p.quantity}>{formatNumber(p.quantity)}</span><button type="button" aria-label={t("cart.increase",{name:p.name})} disabled={p.quantity>=productOrderLimit(p)} onClick={()=>setCart(items=>items.map(item=>item.id===p.id?{...item,quantity:Math.min(productOrderLimit(item),item.quantity+1)}:item))}><Plus size={15}/></button></div></div>
-     <div className="cart-item__end"><strong dir="auto">{money(Number(p.price)*p.quantity)}</strong></div>
-    </article>)}</div>
+    <div className="cart-items">{cart.map(p=>{const key=cartLineKey(p),productQuantity=cart.filter(item=>item.id===p.id).reduce((sum,item)=>sum+item.quantity,0);return <article className="cart-item" key={key}>
+     <ProductImage src={p.imageUrl} className="cart-item__image" width={800} height={600}/>
+     <div className="cart-item__details"><h2 dir="auto">{p.name}</h2><p dir="auto">{t("cart.priceEach",{price:money(p.price)})}</p>
+      {!!p.addons?.length&&<><p className="cart-item__addons-title">{t("cart.selectedAddons")}</p><ul className="cart-item__addons">{p.addons.map(addon=><li key={addon.id} dir="auto"><span>{addon.name}</span><span>{money(addon.price)}</span></li>)}</ul></>}
+      <div className="quantity-control" aria-label={t("cart.quantityFor",{name:p.name})}><button className={p.quantity===1?"quantity-control__remove":""} type="button" aria-label={p.quantity===1?t("cart.removeItem",{name:p.name}):t("cart.decrease",{name:p.name})} onClick={()=>setCart(items=>p.quantity===1?items.filter(item=>cartLineKey(item)!==key):items.map(item=>cartLineKey(item)===key?{...item,quantity:item.quantity-1}:item))}>{p.quantity===1?<Trash2 size={15}/>:<Minus size={15}/>}</button><span dir="ltr" key={p.quantity}>{formatNumber(p.quantity)}</span><button type="button" aria-label={t("cart.increase",{name:p.name})} disabled={productQuantity>=productOrderLimit(p)} onClick={()=>setCart(items=>items.map(item=>cartLineKey(item)===key?{...item,quantity:item.quantity+1}:item))}><Plus size={15}/></button></div></div>
+     <div className="cart-item__end"><strong dir="auto">{money(cartItemTotal(p))}</strong></div>
+    </article>})}</div>
     <aside className="order-summary"><h2>{t("cart.summaryTitle")}</h2><div className="summary-line"><span>{t("cart.subtotal")}</span><span dir="auto">{money(sub)}</span></div><div className="summary-line"><span>{t("cart.delivery")}</span><span>{t("cart.calculatedAtCheckout")}</span></div><div className="summary-total"><span>{t("cart.totalBeforeDelivery")}</span><strong dir="auto">{money(sub)}</strong></div><Link className="button button--primary button--full" to={u?"/checkout":"/login"}>{t("cart.checkout")} <ArrowRight className="directional-icon" size={16}/></Link><p className="summary-note">{t("cart.deliveryAreaHint")}</p></aside>
    </div>}
  </section>
@@ -325,7 +375,7 @@ function Checkout({cart,setCart}){
   const [quote,setQuote]=useState(null),[quoteLoading,setQuoteLoading]=useState(false),[quoteError,setQuoteError]=useState(""),[couponError,setCouponError]=useState("");
   const [error,setError]=useState(""),[busy,setBusy]=useState(false),[paymobOrderId,setPaymobOrderId]=useState("");
   const inFlight=useRef(false),nav=useNavigate();
-  const subtotal=cart.reduce((sum,p)=>sum+Number(p.price)*p.quantity,0);
+  const subtotal=cart.reduce((sum,p)=>sum+cartItemTotal(p),0);
   const selectedZone=zones.find(zone=>zone.id===deliveryZoneId);
   const paymentOptions=[{value:"CASH",label:t("checkout.cash")},{value:"CARD",label:t("checkout.cardDemo")}];
   useEffect(()=>{
@@ -344,7 +394,7 @@ function Checkout({cart,setCart}){
     setCouponError("");
     if(!deliveryZoneId||!cart.length){setQuoteLoading(false);return()=>{active=false}}
     setQuoteLoading(true);
-    const body={items:cart.map(p=>({productId:p.id,quantity:p.quantity})),deliveryZoneId};
+    const body={items:cartOrderItems(cart),deliveryZoneId};
     if(appliedCoupon)body.couponCode=appliedCoupon;
     api("/orders/quote",{method:"POST",body:JSON.stringify(body)}).then(data=>{
       if(active)setQuote(data.quote);
@@ -375,7 +425,7 @@ function Checkout({cart,setCart}){
     setError("");
     try{
       const {order}=await api("/orders",{method:"POST",body:JSON.stringify({
-        items:cart.map(p=>({productId:p.id,quantity:p.quantity})),
+        items:cartOrderItems(cart),
         deliveryZoneId, couponCode:appliedCoupon||undefined,
         address:{street:form.street,city:selectedZone.name},paymentMethod:form.paymentMethod,
         phoneNumber:form.phoneNumber,
@@ -518,7 +568,9 @@ function Orders(){
         {Number(order.discountAmount)>0&&<p>{t("orders.discount")}{order.couponCode&&<span dir="ltr"> ({order.couponCode})</span>}: −{money(order.discountAmount)}</p>}
         <p>{t("orders.payment")}: {order.paymentMethod==="CARD"?t("orders.cardDemo"):t("orders.cash")}</p>
         {order.paymentMethod==="CARD"&&order.payment&&<p>{t("orders.paymentStatus")}: {t(`orders.paymentStatuses.${order.payment.status}`)}</p>}
-        <ul>{order.items.map(item=><li key={item.id} dir="auto">{t("orders.lineItem",{quantity:formatNumber(item.quantity),name:item.product.name,price:money(item.lineTotal)})}</li>)}</ul>
+        <ul>{order.items.map(item=><li key={item.id} dir="auto">{t("orders.lineItem",{quantity:formatNumber(item.quantity),name:item.product.name,price:money(item.lineTotal)})}
+          {!!item.addons?.length&&<><span className="order-item-addons-title">{t("orders.addOns")}</span><ul className="order-item-addons">{item.addons.map(addon=><li key={addon.id} dir="auto">{addon.name} · {money(addon.price)}</li>)}</ul></>}
+        </li>)}</ul>
       </details></div>
       {["PENDING","CONFIRMED"].includes(order.status)&&<button type="button" className="button button--outline button--compact order-cancel" aria-busy={busy===order.id} disabled={Boolean(busy)} onClick={()=>cancel(order)}>{busy===order.id?t("orders.cancelling"):t("orders.cancelOrder")}</button>}
     </article>)}</div>
@@ -548,7 +600,7 @@ function Manage({u}){
   {loading?<p className="status-message" role="status">{t("workspace.loadingOrders")}</p>:!orders.length&&!error?<div className="empty-state"><ClipboardList size={24}/><h2>{t("workspace.emptyTitle")}</h2><p>{t("workspace.emptyDescription")}</p></div>:null}
   <div className="order-list">{orders.map(order=><article className="order-card order-card--manage" key={order.id}>
    <div className="order-card__header"><div><p className="eyebrow" dir="auto">{order.user.name}</p><h2 dir="ltr">{order.orderNumber}</h2></div><StatusBadge status={order.status}/></div>
-   <details><summary>{t("workspace.orderDetails")}</summary><p>{t("workspace.customer")}: <bdi dir="ltr">{order.user.email}</bdi></p><p>{t("workspace.deliveryArea")}: {order.deliveryZone?.name||order.address?.city||t("workspace.notAvailable")}</p><p>{t("workspace.delivery")}: {order.address?`${order.address.street}, ${order.address.city}`:t("workspace.notAvailable")}</p><p>{t("workspace.deliveryFee")}: {money(order.deliveryFee)}</p>{Number(order.discountAmount)>0&&<p>{t("workspace.discount")}{order.couponCode&&<span dir="ltr"> ({order.couponCode})</span>}: −{money(order.discountAmount)}</p>}<p dir="auto">{order.items.map(item=>t("orders.quantityName",{quantity:formatNumber(item.quantity),name:item.product.name})).join(", ")}</p><p>{t("workspace.total")}: <bdi>{money(order.total)}</bdi></p></details>
+   <details><summary>{t("workspace.orderDetails")}</summary><p>{t("workspace.customer")}: <bdi dir="ltr">{order.user.email}</bdi></p><p>{t("workspace.deliveryArea")}: {order.deliveryZone?.name||order.address?.city||t("workspace.notAvailable")}</p><p>{t("workspace.delivery")}: {order.address?`${order.address.street}, ${order.address.city}`:t("workspace.notAvailable")}</p><p>{t("workspace.deliveryFee")}: {money(order.deliveryFee)}</p>{Number(order.discountAmount)>0&&<p>{t("workspace.discount")}{order.couponCode&&<span dir="ltr"> ({order.couponCode})</span>}: −{money(order.discountAmount)}</p>}<ul>{order.items.map(item=><li key={item.id} dir="auto">{t("orders.quantityName",{quantity:formatNumber(item.quantity),name:item.product.name})} · {money(item.lineTotal)}{!!item.addons?.length&&<><span className="order-item-addons-title">{t("orders.addOns")}</span><ul className="order-item-addons">{item.addons.map(addon=><li key={addon.id} dir="auto">{addon.name} · {money(addon.price)}</li>)}</ul></>}</li>)}</ul><p>{t("workspace.total")}: <bdi>{money(order.total)}</bdi></p></details>
    <label className="status-select">{t("workspace.updateStatusLabel")}<select aria-label={t("workspace.updateStatus",{orderNumber:order.orderNumber})} disabled={!nextOrderStatuses[order.status]?.length||busy===order.id} value={order.status} onChange={event=>change(order.id,event.target.value)}><option value={order.status}>{localizedStatus(order.status,t)}</option>{(nextOrderStatuses[order.status]||[]).map(status=><option key={status} value={status}>{localizedStatus(status,t)}</option>)}</select></label>
   </article>)}</div>
  </section>

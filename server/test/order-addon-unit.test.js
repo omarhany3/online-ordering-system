@@ -1,0 +1,115 @@
+const {test}=require("node:test");
+const assert=require("node:assert/strict");
+const {Prisma}=require("@prisma/client");
+const db=require("../src/db");
+const {quote,checkout}=require("../src/order-service");
+
+const productId="3b1f3297-f2d5-4c62-9aa4-b781c064ed42";
+const zoneId="d0c125c3-85b5-48ac-bbad-dce5e88f98de";
+const addonAId="4d439f50-3a4c-4c3b-9bb4-2b9ec173dca1";
+const addonBId="ea19f1b6-e8a9-4496-a8f2-27d7bb1f4bd1";
+const product={id:productId,available:true,stock:5,inventoryMode:"TRACK_STOCK",price:new Prisma.Decimal("100.15")};
+const addons=[
+ {id:addonAId,name:"Extra Cheese",price:new Prisma.Decimal("25.00"),availableForAll:true,active:true},
+ {id:addonBId,name:"BBQ Sauce",price:new Prisma.Decimal("15.00"),availableForAll:true,active:true},
+];
+const zone={
+ id:zoneId,name:"Test area",active:true,threshold:new Prisma.Decimal("500.00"),
+ feeBelowThreshold:new Prisma.Decimal("25.00"),feeAtOrAboveThreshold:new Prisma.Decimal("0.00"),
+};
+
+function mockTransaction(t,{selectedAddons=addons,stock=product.stock}={}){
+ const currentProduct={...product,stock};
+ const captured={};
+ const tx={
+  product:{findMany:async()=>[currentProduct]},
+  addon:{findMany:async({where})=>selectedAddons.filter(addon=>where.id.in.includes(addon.id))},
+  productAddon:{findMany:async()=>[]},
+  orderItem:{
+   groupBy:async()=>[],
+   aggregate:async()=>({_sum:{quantity:0}}),
+  },
+  deliveryZone:{findFirst:async()=>zone},
+  user:{
+   findUnique:async()=>({role:"CUSTOMER"}),
+   update:async()=>({}),
+  },
+  address:{create:async()=>({id:"address-id"})},
+  order:{
+   create:async({data})=>{
+    captured.orderData=data;
+    return {id:"order-id",orderNumber:data.orderNumber};
+   },
+  },
+  notification:{create:async()=>({})},
+  $queryRaw:async()=>[currentProduct],
+ };
+ const originalTransaction=db.$transaction;
+ db.$transaction=async callback=>callback(tx);
+ t.after(()=>{db.$transaction=originalTransaction});
+ return captured;
+}
+
+test("quote uses database add-on prices and includes them in the item subtotal",async t=>{
+ mockTransaction(t);
+ const result=await quote({
+  items:[{productId,quantity:1,addonIds:[addonAId,addonBId]}],
+  deliveryZoneId:zoneId,
+ });
+ assert.equal(result.subtotal.toFixed(2),"140.15");
+ assert.equal(result.deliveryFee.toFixed(2),"25.00");
+ assert.equal(result.total.toFixed(2),"165.15");
+});
+
+test("checkout stores per-item snapshots and aggregates stock across different add-on lines",async t=>{
+ const captured=mockTransaction(t);
+ const result=await checkout("customer-id",{
+  items:[
+   {productId,quantity:2,addonIds:[addonAId]},
+   {productId,quantity:3,addonIds:[addonBId]},
+  ],
+  deliveryZoneId:zoneId,
+  address:{street:"10 Test Street",city:"Test area"},
+  paymentMethod:"CASH",
+  phoneNumber:"+201000000000",
+ });
+ const items=captured.orderData.items.create;
+ assert.equal(items.length,2);
+ assert.equal(items[0].lineTotal.toFixed(2),"250.30");
+ assert.deepEqual(items[0].addons.create.map(addon=>[addon.name,addon.price.toFixed(2)]),[["Extra Cheese","25.00"]]);
+ assert.equal(items[1].lineTotal.toFixed(2),"345.45");
+ assert.deepEqual(items[1].addons.create.map(addon=>[addon.name,addon.price.toFixed(2)]),[["BBQ Sauce","15.00"]]);
+ assert.equal(captured.orderData.subtotal.toFixed(2),"595.75");
+ assert.equal(captured.orderData.payment.create.amount.toFixed(2),"595.75");
+ assert.equal(result.order.id,"order-id");
+});
+
+test("inactive add-ons cannot be quoted",async t=>{
+ mockTransaction(t,{selectedAddons:[{...addons[0],active:false}]});
+ await assert.rejects(
+  quote({items:[{productId,quantity:1,addonIds:[addonAId]}],deliveryZoneId:zoneId}),
+  error=>error.status===409&&error.message==="A selected add-on is no longer available.",
+ );
+});
+
+test("product-specific add-ons cannot be quoted for unassigned products",async t=>{
+ mockTransaction(t,{selectedAddons:[{...addons[0],availableForAll:false}]});
+ await assert.rejects(
+  quote({items:[{productId,quantity:1,addonIds:[addonAId]}],deliveryZoneId:zoneId}),
+  error=>error.status===409&&error.message==="A selected add-on is not available for this product.",
+ );
+});
+
+test("stock validation sums quantities for multiple add-on combinations",async t=>{
+ mockTransaction(t);
+ await assert.rejects(
+  quote({
+   items:[
+    {productId,quantity:3,addonIds:[addonAId]},
+    {productId,quantity:3,addonIds:[addonBId]},
+   ],
+   deliveryZoneId:zoneId,
+  }),
+  error=>error.status===409&&error.message==="Insufficient stock. Review your basket and try again.",
+ );
+});

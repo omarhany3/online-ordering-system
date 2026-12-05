@@ -215,7 +215,13 @@ app.get("/api/v1/products/:id",wrap(async(req,res)=>{
  const id=z.string().uuid().parse(req.params.id);
  const product=await db.product.findFirst({where:{id,available:true},include:{category:true}});
  if(!product)return res.status(404).json({message:"Product not found"});
- res.json({product:(await addAvailableStock([product]))[0]});
+ const [productWithStock]=await addAvailableStock([product]);
+ const addons=await db.addon.findMany({
+  where:{active:true,OR:[{availableForAll:true},{productAssignments:{some:{productId:id}}}]},
+  orderBy:[{name:"asc"},{id:"asc"}],
+  select:{id:true,name:true,description:true,price:true,imageUrl:true},
+ });
+ res.json({product:{...productWithStock,addons}});
 }));
 const productCreate=z.object({
  name:z.string().trim().min(2).max(120),
@@ -264,6 +270,103 @@ app.patch("/api/v1/products/:id",auth,roles("ADMIN"),wrap(async(req,res)=>{
  res.json({product:result.product});
 }));
 app.delete("/api/v1/products/:id",auth,roles("ADMIN"),wrap(async(req,res)=>{const id=z.string().uuid().parse(req.params.id);await db.product.update({where:{id},data:{available:false}});res.json({message:"Product disabled"})}));
+const addonFields={
+ name:z.string().trim().min(2).max(120),
+ description:z.string().trim().max(2000).optional(),
+ price:z.coerce.number().finite().min(0).max(99999999.99),
+ imageUrl:z.string().url().max(2048).nullable().optional(),
+ availableForAll:z.boolean(),
+ productIds:z.array(z.string().uuid().transform(id=>id.toLowerCase())).max(500).default([]),
+ active:z.boolean().default(true),
+};
+const addonCreate=z.object(addonFields).strict().superRefine((data,context)=>{
+ if(new Set(data.productIds).size!==data.productIds.length)context.addIssue({code:"custom",path:["productIds"],message:"A product can only be selected once."});
+ if(data.availableForAll&&data.productIds.length)context.addIssue({code:"custom",path:["productIds"],message:"Product assignments are not used for add-ons available to all products."});
+ if(!data.availableForAll&&!data.productIds.length)context.addIssue({code:"custom",path:["productIds"],message:"Select at least one product for a product-specific add-on."});
+});
+const addonUpdate=z.object({
+ name:addonFields.name.optional(),
+ description:addonFields.description,
+ price:addonFields.price.optional(),
+ imageUrl:addonFields.imageUrl,
+ availableForAll:addonFields.availableForAll.optional(),
+ productIds:z.array(z.string().uuid().transform(id=>id.toLowerCase())).max(500).optional(),
+ active:z.boolean().optional(),
+}).strict().refine(data=>Object.keys(data).length>0,"Provide at least one field").superRefine((data,context)=>{
+ if(data.productIds&&new Set(data.productIds).size!==data.productIds.length)context.addIssue({code:"custom",path:["productIds"],message:"A product can only be selected once."});
+ if(data.availableForAll===true&&data.productIds?.length)context.addIssue({code:"custom",path:["productIds"],message:"Product assignments are not used for add-ons available to all products."});
+});
+const addonInclude={productAssignments:{include:{product:{select:{id:true,name:true,available:true}}}}};
+app.get("/api/v1/addons/all",auth,roles("ADMIN"),wrap(async(req,res)=>{
+ res.json({items:await db.addon.findMany({include:addonInclude,orderBy:{createdAt:"desc"}})});
+}));
+app.post("/api/v1/addons",auth,roles("ADMIN"),wrap(async(req,res)=>{
+ const data=addonCreate.parse(req.body);
+ const result=await db.$transaction(async tx=>{
+  if(data.productIds.length){
+   const products=await tx.product.findMany({where:{id:{in:data.productIds}},select:{id:true}});
+   if(products.length!==data.productIds.length)return {invalidProducts:true};
+  }
+  const {productIds,...fields}=data;
+  return {addon:await tx.addon.create({
+   data:{
+    ...fields,
+    description:fields.description||null,
+    imageUrl:fields.imageUrl||null,
+    ...(productIds.length?{productAssignments:{create:productIds.map(productId=>({productId}))}}:{}),
+   },
+   include:addonInclude,
+  })};
+ });
+ if(result.invalidProducts)return res.status(400).json({message:"One or more selected products do not exist."});
+ res.status(201).json({addon:result.addon});
+}));
+app.patch("/api/v1/addons/:id",auth,roles("ADMIN"),wrap(async(req,res)=>{
+ const id=z.string().uuid().parse(req.params.id);
+ const data=addonUpdate.parse(req.body);
+ const result=await db.$transaction(async tx=>{
+  const current=await tx.addon.findUnique({where:{id},include:{productAssignments:{select:{productId:true}}}});
+  if(!current)return {notFound:true};
+  const availableForAll=data.availableForAll??current.availableForAll;
+  let productIds=data.productIds??current.productAssignments.map(item=>item.productId);
+  if(availableForAll){
+   if(productIds.length&&data.productIds!==undefined)return {invalidScope:true};
+   productIds=[];
+  }else if(!productIds.length){
+   return {missingProducts:true};
+  }
+  const assignmentChanged=data.availableForAll!==undefined||data.productIds!==undefined;
+  if(assignmentChanged&&productIds.length){
+   const products=await tx.product.findMany({where:{id:{in:productIds}},select:{id:true}});
+   if(products.length!==productIds.length)return {invalidProducts:true};
+  }
+  const {productIds:ignoredProductIds,...fields}=data;
+  const updateData={
+   ...fields,
+   ...(data.description!==undefined?{description:data.description||null}:{}),
+   ...(data.imageUrl!==undefined?{imageUrl:data.imageUrl||null}:{}),
+   ...(assignmentChanged?{
+    availableForAll,
+    productAssignments:{
+     deleteMany:{},
+     ...(productIds.length?{create:productIds.map(productId=>({productId}))}:{}),
+    },
+   }:{}),
+  };
+  return {addon:await tx.addon.update({where:{id},data:updateData,include:addonInclude})};
+ });
+ if(result.notFound)return res.status(404).json({message:"Record not found"});
+ if(result.invalidScope)return res.status(400).json({message:"Product assignments are not used for add-ons available to all products."});
+ if(result.missingProducts)return res.status(400).json({message:"Select at least one product for a product-specific add-on."});
+ if(result.invalidProducts)return res.status(400).json({message:"One or more selected products do not exist."});
+ res.json({addon:result.addon});
+}));
+app.delete("/api/v1/addons/:id",auth,roles("ADMIN"),wrap(async(req,res)=>{
+ const id=z.string().uuid().parse(req.params.id);
+ const result=await db.addon.deleteMany({where:{id}});
+ if(!result.count)return res.status(404).json({message:"Record not found"});
+ res.json({message:"Add-on deleted"});
+}));
 app.post("/api/v1/orders/quote",wrap(async(req,res)=>{
  res.json({quote:await quote(req.body)});
 }));
@@ -285,7 +388,7 @@ app.post("/api/v1/orders/:id/paymob-intention",auth,roles("CUSTOMER"),wrap(async
  const data=z.object({phoneNumber:z.string().trim().min(7).max(32)}).strict().parse(req.body);
  res.json(await createPaymobIntention(req.user.sub,req.params.id,data.phoneNumber));
 }));
-app.get("/api/v1/orders/mine",auth,roles("CUSTOMER"),wrap(async(req,res)=>res.json({orders:await db.order.findMany({where:{userId:req.user.sub},include:{items:{include:{product:true}},payment:{select:{method:true,status:true,amount:true}},address:true,deliveryZone:true},orderBy:{createdAt:"desc"}})})));
+app.get("/api/v1/orders/mine",auth,roles("CUSTOMER"),wrap(async(req,res)=>res.json({orders:await db.order.findMany({where:{userId:req.user.sub},include:{items:{include:{product:true,addons:true}},payment:{select:{method:true,status:true,amount:true}},address:true,deliveryZone:true},orderBy:{createdAt:"desc"}})})));
 const staffOrderQuery=z.object({
  page:z.coerce.number().int().min(1).max(1000000).default(1),
  limit:z.coerce.number().int().min(1).max(50).default(20),
@@ -295,7 +398,7 @@ app.get("/api/v1/orders",auth,roles("ADMIN","STAFF"),wrap(async(req,res)=>{
  const {page,limit,status}=staffOrderQuery.parse(req.query);
  const where=status?{status}:{};
  const [orders,total]=await Promise.all([
-  db.order.findMany({where,include:{user:{select:{name:true,email:true}},items:{include:{product:true}},address:true,deliveryZone:true},skip:(page-1)*limit,take:limit,orderBy:{createdAt:"desc"}}),
+  db.order.findMany({where,include:{user:{select:{name:true,email:true}},items:{include:{product:true,addons:true}},address:true,deliveryZone:true},skip:(page-1)*limit,take:limit,orderBy:{createdAt:"desc"}}),
   db.order.count({where}),
  ]);
  res.json({orders,pagination:{page,limit,total,pages:Math.ceil(total/limit)}});
