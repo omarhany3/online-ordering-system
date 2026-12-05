@@ -1,5 +1,5 @@
 require("dotenv").config();
-const express=require("express"),cors=require("cors"),helmet=require("helmet"),rateLimit=require("express-rate-limit"),bcrypt=require("bcryptjs"),{z}=require("zod");
+const express=require("express"),cors=require("cors"),helmet=require("helmet"),rateLimit=require("express-rate-limit"),bcrypt=require("bcryptjs"),{z}=require("zod"),{Prisma}=require("@prisma/client");
 const db=require("./db"),{sign,refresh,hash,auth,roles}=require("./auth");
 const {quote, checkout, createPaymobIntention, processPaymobWebhook, changeOrderStatus, OrderError} = require("./order-service");
 const {PaymobError,getPaymobConfig,verifyTransactionHmac} = require("./paymob");
@@ -151,6 +151,7 @@ const productListQuery=z.object({
  limit:z.coerce.number().int().min(1).max(50).default(12),
  search:z.string().max(120).default(""),
  categoryId:z.string().uuid().optional(),
+ sortBy:z.enum(["newest","price_asc","price_desc","most_ordered"]).default("newest"),
 }).strict();
 async function addAvailableStock(products, includeReservations=false){
  const tracked=products.filter(product=>product.inventoryMode==="TRACK_STOCK");
@@ -168,10 +169,40 @@ async function addAvailableStock(products, includeReservations=false){
  });
 }
 app.get("/api/v1/products",wrap(async(req,res)=>{
- const {page,limit,search,categoryId}=productListQuery.parse(req.query);
+ const {page,limit,search,categoryId,sortBy}=productListQuery.parse(req.query);
  const where={available:true,...(categoryId?{categoryId}:{}),...(search?{name:{contains:search,mode:"insensitive"}}:{})};
+ const orderBy=sortBy==="price_asc"
+  ?[{price:"asc"},{createdAt:"desc"},{id:"asc"}]
+  :sortBy==="price_desc"
+   ?[{price:"desc"},{createdAt:"desc"},{id:"asc"}]
+   :[{createdAt:"desc"},{id:"asc"}];
+ const itemsPromise=sortBy==="most_ordered"?(async()=>{
+  const filters=[Prisma.sql`p."available" = true`];
+  if(categoryId)filters.push(Prisma.sql`p."categoryId" = ${categoryId}`);
+  if(search)filters.push(Prisma.sql`STRPOS(LOWER(p."name"), LOWER(${search})) > 0`);
+  const orderedProducts=await db.$queryRaw`
+   SELECT p."id"
+   FROM "Product" p
+   LEFT JOIN (
+    SELECT oi."productId",SUM(oi."quantity") AS "unitsOrdered"
+    FROM "OrderItem" oi
+    INNER JOIN "Order" o ON o."id" = oi."orderId"
+    WHERE o."status" <> 'CANCELLED'
+    GROUP BY oi."productId"
+   ) popularity ON popularity."productId" = p."id"
+   WHERE ${Prisma.join(filters," AND ")}
+   ORDER BY COALESCE(popularity."unitsOrdered",0) DESC,p."createdAt" DESC,p."id" ASC
+   LIMIT ${limit} OFFSET ${(page-1)*limit}
+  `;
+  const products=await db.product.findMany({
+   where:{...where,id:{in:orderedProducts.map(product=>product.id)}},
+   include:{category:true},
+  });
+  const productsById=new Map(products.map(product=>[product.id,product]));
+  return orderedProducts.map(({id})=>productsById.get(id)).filter(Boolean);
+ })():db.product.findMany({where,include:{category:true},skip:(page-1)*limit,take:limit,orderBy});
  const [items,total]=await Promise.all([
-  db.product.findMany({where,include:{category:true},skip:(page-1)*limit,take:limit,orderBy:{createdAt:"desc"}}),
+  itemsPromise,
   db.product.count({where}),
  ]);
  res.json({items:await addAvailableStock(items),pagination:{page,limit,total,pages:Math.ceil(total/limit)}});

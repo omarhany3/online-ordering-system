@@ -65,8 +65,8 @@ if (!url) {
     }
   });
 
-  async function product(stock, id = randomUUID(), available = true, inventoryMode = "TRACK_STOCK") {
-    const value = await db.product.create({data:{id, name:"Test dish", price:"100.15", stock, available, inventoryMode, categoryId:category.id}});
+  async function product(stock, id = randomUUID(), available = true, inventoryMode = "TRACK_STOCK", price = "100.15", name = "Test dish") {
+    const value = await db.product.create({data:{id, name, price, stock, available, inventoryMode, categoryId:category.id}});
     products.push(id);
     return value;
   }
@@ -143,6 +143,30 @@ if (!url) {
     assert.equal(stored.name, "Alex Morgan");
     assert.equal(stored.subject, "Order question");
     assert.equal(stored.message, "I have a question about a recent order.");
+  });
+
+  test("public product listing sorts by price and non-cancelled order quantities", async () => {
+    const cheapest = await product(100, randomUUID(), true, "TRACK_STOCK", "20.00", "Cheapest dish");
+    const middle = await product(100, randomUUID(), true, "TRACK_STOCK", "30.00", "Middle dish");
+    const popular = await product(100, randomUUID(), true, "TRACK_STOCK", "40.00", "Popular dish");
+    assert.equal((await buy(alice, [line(popular, 4)], {phoneNumber:"+201000000000"})).status, 201);
+    assert.equal((await buy(bob, [line(middle, 2)], {phoneNumber:"+201000000001"})).status, 201);
+    const cancelled = await buy(alice, [line(cheapest, 8)], {phoneNumber:"+201000000000"});
+    assert.equal(cancelled.status, 201, JSON.stringify(cancelled.body));
+    await db.order.update({where:{id:cancelled.body.order.id},data:{status:"CANCELLED"}});
+
+    const listing = sortBy => api.get("/api/v1/products").query({categoryId:category.id,limit:50,sortBy});
+    const cheapestFirst = await listing("price_asc");
+    assert.equal(cheapestFirst.status, 200);
+    assert.deepEqual(cheapestFirst.body.items.slice(0, 3).map(item => item.id), [cheapest.id, middle.id, popular.id]);
+
+    const mostExpensiveFirst = await listing("price_desc");
+    assert.equal(mostExpensiveFirst.status, 200);
+    assert.deepEqual(mostExpensiveFirst.body.items.slice(0, 3).map(item => item.id), [popular.id, middle.id, cheapest.id]);
+
+    const mostOrdered = await listing("most_ordered");
+    assert.equal(mostOrdered.status, 200);
+    assert.deepEqual(mostOrdered.body.items.slice(0, 3).map(item => item.id), [popular.id, middle.id, cheapest.id]);
   });
 
   test("checkout persists the order and reserves stock without deducting it before confirmation", async () => {

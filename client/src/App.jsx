@@ -1,6 +1,6 @@
 import{lazy,memo,Suspense,useCallback,useEffect,useLayoutEffect,useRef,useState}from"react";
 import{Link,NavLink,Routes,Route,useLocation,useNavigate,useParams}from"react-router-dom";
-import{ArrowLeft,ArrowRight,ArrowUpRight,Check,ChevronDown,ClipboardList,Clock3,Languages,LayoutDashboard,LogOut,MapPin,Menu as MenuIcon,Minus,Package,Phone,Plus,Search,Send,Settings2,ShoppingBag,Trash2,Truck,UtensilsCrossed,Users,X}from"lucide-react";
+import{ArrowLeft,ArrowRight,ArrowUpRight,Check,ChevronDown,ClipboardList,Clock3,Languages,LayoutDashboard,LayoutGrid,List,LogOut,MapPin,Menu as MenuIcon,Minus,Package,Phone,Plus,Search,Send,Settings2,ShoppingBag,Trash2,Truck,UtensilsCrossed,Users,X}from"lucide-react";
 import{useTranslation}from"react-i18next";
 import{io}from"socket.io-client";
 import{api,user,save,clear,formatNumber,money,token}from"./api";
@@ -72,7 +72,7 @@ export default function App(){
   document.addEventListener("pointerdown",closeOnOutsideClick);
   return()=>document.removeEventListener("pointerdown",closeOnOutsideClick);
  },[languageOpen]);
- useEffect(()=>{if(!token())return;const socket=io(import.meta.env.VITE_SOCKET_URL||undefined,{auth:{token:token()}});socket.on("notification",n=>setNotice({message:n.message}));socket.on("order:update",n=>setNotice({message:n.message}));return()=>socket.disconnect()},[u]);
+ useEffect(()=>{if(!token())return;const socket=io(import.meta.env.VITE_SOCKET_URL||"http://localhost:5000",{auth:{token:token()}});socket.on("notification",n=>setNotice({message:n.message}));socket.on("order:update",n=>setNotice({message:n.message}));return()=>socket.disconnect()},[u]);
  const addToCart=useCallback(product=>{
   const current=cartRef.current;
   const existing=current.find(item=>item.id===product.id);
@@ -191,20 +191,38 @@ const Card=memo(function Card({p,add,revealDelay=0}){
 });
 function Menu({add}){
   const{t}=useTranslation();
- const[items,S]=useState([]),[cats,C]=useState([]),[cat,T]=useState(""),[q,Q]=useState(""),[debouncedQ,DQ]=useState(""),[page,P]=useState(1),[pages,PG]=useState(1),[loading,L]=useState(true),[error,E]=useState(""),[categoryError,CE]=useState(""),[reload,R]=useState(0);
+ const[items,S]=useState([]),[cats,C]=useState([]),[cat,T]=useState(""),[q,Q]=useState(""),[debouncedQ,DQ]=useState(""),[page,P]=useState(1),[pages,PG]=useState(1),[sortBy,SB]=useState("newest"),[viewMode,V]=useState("grid"),[loading,L]=useState(true),[error,E]=useState(""),[categoryError,CE]=useState(""),[reload,R]=useState(0);
+ const sortOptions=[
+  {value:"newest",label:t("menu.sortNewest")},
+  {value:"price_asc",label:t("menu.sortPriceAsc")},
+  {value:"price_desc",label:t("menu.sortPriceDesc")},
+  {value:"most_ordered",label:t("menu.sortMostOrdered")},
+ ];
  useEffect(()=>{const timer=window.setTimeout(()=>DQ(q),220);return()=>window.clearTimeout(timer)},[q]);
  useEffect(()=>{let active=true;api("/categories").then(d=>{if(active)C(d.categories)}).catch(e=>{if(active)CE(e.message)});return()=>{active=false}},[reload]);
- useEffect(()=>{let active=true;L(true);E("");api(`/products?page=${page}&limit=9&search=${encodeURIComponent(debouncedQ)}${cat?"&categoryId="+cat:""}`).then(d=>{if(active){S(d.items);PG(d.pagination.pages)}}).catch(e=>{if(active)E(e.message)}).finally(()=>{if(active)L(false)});return()=>{active=false}},[debouncedQ,cat,page,reload]);
+ useEffect(()=>{let active=true;L(true);E("");api(`/products?page=${page}&limit=9&search=${encodeURIComponent(debouncedQ)}${cat?"&categoryId="+cat:""}${sortBy==="newest"?"":"&sortBy="+sortBy}`).then(d=>{if(active){S(d.items);PG(d.pagination.pages)}}).catch(e=>{if(active)E(e.message)}).finally(()=>{if(active)L(false)});return()=>{active=false}},[debouncedQ,cat,page,sortBy,reload]);
  const loadError=error||categoryError;
  const selectCategory=value=>{T(value);DQ(q);P(1)};
  return <section className="section page-section">
   <div className="page-heading"><p className="eyebrow">{t("menu.eyebrow")}</p><ScrollReveal as="h1">{t("menu.title")}</ScrollReveal><ScrollReveal as="p" delay={70}>{t("menu.description")}</ScrollReveal></div>
   <div className="menu-controls">
-   <label className="search-field"><Search size={18}/><span className="visually-hidden">{t("menu.searchLabel")}</span><input aria-label={t("menu.searchLabel")} placeholder={t("menu.searchPlaceholder")} value={q} onChange={e=>{Q(e.target.value);P(1)}}/></label>
-   <div className="category-filters" aria-label={t("menu.allDishes")}><button className={!cat?"filter-chip is-active":"filter-chip"} aria-pressed={!cat} onClick={()=>selectCategory("")}>{t("menu.allDishes")}</button>{cats.map(c=><button className={cat===c.id?"filter-chip is-active":"filter-chip"} aria-pressed={cat===c.id} key={c.id} dir="auto" onClick={()=>selectCategory(c.id)}>{c.name}</button>)}</div>
+   <div className="menu-controls__search-row">
+    <label className="search-field"><Search size={18}/><span className="visually-hidden">{t("menu.searchLabel")}</span><input aria-label={t("menu.searchLabel")} placeholder={t("menu.searchPlaceholder")} value={q} onChange={e=>{Q(e.target.value);P(1)}}/></label>
+    <CheckoutPicker id="menu-sort" className="menu-sort-picker" label={t("menu.sortLabel")} value={sortBy} options={sortOptions} onChange={value=>{SB(value);P(1)}}/>
+   </div>
+   <div className="menu-controls__filter-row">
+    <div className="category-filters" aria-label={t("menu.allDishes")}><button className={!cat?"filter-chip is-active":"filter-chip"} aria-pressed={!cat} onClick={()=>selectCategory("")}>{t("menu.allDishes")}</button>{cats.map(c=><button className={cat===c.id?"filter-chip is-active":"filter-chip"} aria-pressed={cat===c.id} key={c.id} dir="auto" onClick={()=>selectCategory(c.id)}>{c.name}</button>)}</div>
+    <div className="menu-view-filter" role="group" aria-label={t("menu.viewLabel")}>
+     <span className="menu-view-filter__label">{t("menu.viewLabel")}</span>
+     <div className="menu-view-filter__buttons">
+      <button type="button" className={viewMode==="grid"?"menu-view-filter__button is-active":"menu-view-filter__button"} aria-label={t("menu.gridView")} aria-pressed={viewMode==="grid"} onClick={()=>V("grid")}><LayoutGrid size={15}/><span>{t("menu.gridView")}</span></button>
+      <button type="button" className={viewMode==="list"?"menu-view-filter__button is-active":"menu-view-filter__button"} aria-label={t("menu.listView")} aria-pressed={viewMode==="list"} onClick={()=>V("list")}><List size={15}/><span>{t("menu.listView")}</span></button>
+     </div>
+    </div>
+   </div>
   </div>
   {loadError&&<p className="error" role="alert">{t("menu.loadError",{error:localizeApiError(loadError,t)})} <button className="button button--outline button--compact" onClick={()=>{CE("");R(n=>n+1)}}>{t("common.retry")}</button></p>}
-  {loading?<p className="status-message" role="status">{t("menu.loading")}</p>:!loadError&&!items.length?<p className="empty-state">{t("menu.empty")}</p>:<div className="product-grid">{items.map((p,index)=><Card key={p.id} p={p} add={add} revealDelay={index%3*70}/>)}</div>}
+  {loading?<p className="status-message" role="status">{t("menu.loading")}</p>:!loadError&&!items.length?<p className="empty-state">{t("menu.empty")}</p>:<div className={viewMode==="list"?"product-grid product-grid--list":"product-grid"}>{items.map((p,index)=><Card key={p.id} p={p} add={add} revealDelay={index%3*70}/>)}</div>}
   <div className="pagination" aria-label={t("menu.pages")}><button className="button button--outline button--compact" disabled={page<=1||loading} onClick={()=>P(page-1)}><ArrowLeft className="directional-icon" size={16}/>{t("common.previous")}</button><span>{t("common.pageOf",{current:formatNumber(page),total:formatNumber(pages||1)})}</span><button className="button button--outline button--compact" disabled={page>=pages||loading} onClick={()=>P(page+1)}>{t("common.next")}<ArrowRight className="directional-icon" size={16}/></button></div>
  </section>
 }
@@ -274,7 +292,7 @@ function Cart({cart,setCart,u}){
    </div>}
  </section>
 }
-function CheckoutPicker({id,label,value,options,onChange,disabled=false,placeholder=""}){
+function CheckoutPicker({id,label,value,options,onChange,disabled=false,placeholder="",className=""}){
  const[open,setOpen]=useState(false),pickerRef=useRef(null),triggerRef=useRef(null);
  useEffect(()=>{
   if(!open)return;
@@ -283,7 +301,7 @@ function CheckoutPicker({id,label,value,options,onChange,disabled=false,placehol
   return()=>document.removeEventListener("pointerdown",closeOnOutsideClick);
  },[open]);
  const selected=options.find(option=>option.value===value);
- return <div className="checkout-picker-field">
+ return <div className={`checkout-picker-field ${className}`.trim()}>
   <span className="checkout-picker-field__label" id={`${id}-label`}>{label}</span>
   <div className="checkout-picker" ref={pickerRef} onBlur={event=>{if(!event.currentTarget.contains(event.relatedTarget))setOpen(false)}} onKeyDown={event=>{if(event.key==="Escape"&&open){setOpen(false);triggerRef.current?.focus()}}}>
    <button ref={triggerRef} className="language-switcher checkout-picker__trigger" type="button" aria-labelledby={`${id}-label ${id}-value`} aria-haspopup="menu" aria-expanded={open} aria-controls={`${id}-menu`} disabled={disabled} onClick={()=>setOpen(current=>!current)}>

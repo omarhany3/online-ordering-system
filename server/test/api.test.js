@@ -5,7 +5,7 @@ process.env.PAYMOB_PUBLIC_KEY="pk_test_unit";
 process.env.PAYMOB_INTEGRATION_ID="123456";
 process.env.PAYMOB_HMAC_SECRET="unit-test-hmac-secret";
 process.env.PAYMOB_NOTIFICATION_URL="https://payments.example.test/api/v1/paymob/webhook";
-const test=require("node:test"),assert=require("node:assert/strict"),request=require("supertest"),app=require("../src/app"),{sign}=require("../src/auth");
+const test=require("node:test"),assert=require("node:assert/strict"),request=require("supertest"),app=require("../src/app"),db=require("../src/db"),{sign}=require("../src/auth");
 const bearer=role=>`Bearer ${sign({id:`test-${role.toLowerCase()}`,role,email:`${role.toLowerCase()}@example.test`})}`;
 test("health returns status ok",async()=>{const r=await request(app).get("/api/health");assert.equal(r.status,200);assert.equal(r.body.status,"ok")});
 test("API accepts forwarded client IPs from its configured reverse proxy",async()=>{
@@ -107,6 +107,32 @@ test("public product details reject invalid IDs",async()=>assert.equal((await re
 test("product listing validates pagination and category filters",async()=>{
  assert.equal((await request(app).get("/api/v1/products?page=abc")).status,400);
  assert.equal((await request(app).get("/api/v1/products?categoryId=not-a-uuid")).status,400);
+ assert.equal((await request(app).get("/api/v1/products?sortBy=popular")).status,400);
+});
+test("most-ordered product listing uses aggregate order ranking and preserves its order",async()=>{
+ const popular={id:"popular",name:"Popular dish",description:null,price:"40.00",imageUrl:null,available:true,stock:0,inventoryMode:"ALWAYS_AVAILABLE",category:null,createdAt:new Date()};
+ const recent={...popular,id:"recent",name:"Recently added"};
+ const original={query:db.$queryRaw,findMany:db.product.findMany,count:db.product.count};
+ let queryCount=0;
+ db.$queryRaw=async parts=>{
+  queryCount++;
+  const sql=parts.join("?");
+  assert.match(sql,/SUM\(oi\."quantity"\)/);
+  assert.match(sql,/'CANCELLED'/);
+  return[{id:popular.id},{id:recent.id}];
+ };
+ db.product.findMany=async()=>[recent,popular];
+ db.product.count=async()=>2;
+ try{
+  const response=await request(app).get("/api/v1/products?sortBy=most_ordered");
+  assert.equal(response.status,200,JSON.stringify(response.body));
+  assert.deepEqual(response.body.items.map(item=>item.id),[popular.id,recent.id]);
+  assert.equal(queryCount,1);
+ }finally{
+  db.$queryRaw=original.query;
+  db.product.findMany=original.findMany;
+  db.product.count=original.count;
+ }
 });
 test("staff order listing validates status filters before database access",async()=>assert.equal((await request(app).get("/api/v1/orders?status=UNKNOWN").set("Authorization",bearer("STAFF"))).status,400));
 test("checkout rejects an empty cart before database access",async()=>assert.equal((await request(app).post("/api/v1/orders").set("Authorization",bearer("CUSTOMER")).send({items:[],address:{street:"10 Test Street",city:"Cairo"},paymentMethod:"CASH"})).status,400));
