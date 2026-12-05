@@ -3,5 +3,10 @@
   "build": {
     "builder": "RAILPACK",
     "buildCommand": "npm run db:generate -w server"
+  },
+  "deploy": {
+    "preDeployCommand": ["npm run db:deploy -w server"],
+    "startCommand": "npm start -w server",
+    "healthcheckPath": "/api/health"
   }
 }
