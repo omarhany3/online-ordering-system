@@ -72,7 +72,7 @@ export default function App(){
   document.addEventListener("pointerdown",closeOnOutsideClick);
   return()=>document.removeEventListener("pointerdown",closeOnOutsideClick);
  },[languageOpen]);
- useEffect(()=>{if(!token())return;const socket=io(import.meta.env.VITE_SOCKET_URL||"http://localhost:5000",{auth:{token:token()}});socket.on("notification",n=>setNotice({message:n.message}));socket.on("order:update",n=>setNotice({message:n.message}));return()=>socket.disconnect()},[u]);
+ useEffect(()=>{if(!token())return;const socket=io(import.meta.env.VITE_SOCKET_URL||undefined,{auth:{token:token()}});socket.on("notification",n=>setNotice({message:n.message}));socket.on("order:update",n=>setNotice({message:n.message}));return()=>socket.disconnect()},[u]);
  const addToCart=useCallback(product=>{
   const current=cartRef.current;
   const existing=current.find(item=>item.id===product.id);

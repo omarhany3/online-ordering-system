@@ -1,6 +1,6 @@
 import i18n from "./i18n";
 
-const API=import.meta.env.VITE_API_URL||"http://localhost:5000/api/v1";
+const API=import.meta.env.VITE_API_URL||"/api/v1";
 export const token=()=>localStorage.getItem("accessToken");
 export const user=()=>{try{return JSON.parse(localStorage.getItem("user"))}catch{return null}};
 
