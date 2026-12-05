@@ -1,5 +1,5 @@
 import{lazy,memo,Suspense,useCallback,useEffect,useLayoutEffect,useRef,useState}from"react";
-import{Link,NavLink,Routes,Route,useLocation,useNavigate,useParams}from"react-router-dom";
+import{Link,NavLink,Routes,Route,Navigate,useLocation,useNavigate,useParams}from"react-router-dom";
 import{ArrowLeft,ArrowRight,ArrowUpRight,Check,ChevronDown,ClipboardList,Clock3,Languages,LayoutDashboard,LayoutGrid,List,LogOut,MapPin,Menu as MenuIcon,Minus,Package,Phone,Plus,Search,Send,Settings2,ShoppingBag,Trash2,Truck,UtensilsCrossed,Users,X}from"lucide-react";
 import{useTranslation}from"react-i18next";
 import{io}from"socket.io-client";
@@ -13,7 +13,6 @@ const productCanBeOrdered=product=>product.inventoryMode==="ALWAYS_AVAILABLE"||N
 const loadAdminMenu=()=>import("./AdminMenu");
 const AdminMenu=lazy(loadAdminMenu);
 const AdminSettings=lazy(()=>import("./AdminSettings"));
-const AdminAddons=lazy(()=>import("./AdminAddons"));
 export default function App(){
  const{t,i18n}=useTranslation();
  const location=useLocation();
@@ -128,7 +127,7 @@ export default function App(){
     <Route path="/dashboard" element={<WorkspaceLayout user={u}><Dashboard u={u}/></WorkspaceLayout>}/>
     <Route path="/admin/menu" element={<WorkspaceLayout user={u}><Suspense fallback={<section className="section page-section workspace-page"><p className="status-message" role="status">{t("common.loading")}</p></section>}><AdminMenu user={u}/></Suspense></WorkspaceLayout>}/>
     <Route path="/admin/settings" element={<WorkspaceLayout user={u}><Suspense fallback={<section className="section page-section workspace-page"><p className="status-message" role="status">{t("common.loading")}</p></section>}><AdminSettings user={u}/></Suspense></WorkspaceLayout>}/>
-    <Route path="/admin/addons" element={<WorkspaceLayout user={u}><Suspense fallback={<section className="section page-section workspace-page"><p className="status-message" role="status">{t("common.loading")}</p></section>}><AdminAddons user={u}/></Suspense></WorkspaceLayout>}/>
+    <Route path="/admin/addons" element={<Navigate to="/admin/menu?tab=addons" replace/>}/>
     <Route path="/login" element={<Auth mode="login" done={d=>{save(d);setU(d.user);nav("/")}}/>}/>
     <Route path="/register" element={<Auth mode="register" done={d=>{save(d);setU(d.user);nav("/")}}/>}/>
     <Route path="*" element={<NotFound/>}/>
@@ -152,7 +151,7 @@ function WorkspaceLayout({user,children}){
   <aside className="workspace-sidebar" aria-label={t("workspace.navigation")}>
    <p className="eyebrow">{t("workspace.eyebrow")}</p>
    <NavLink to="/manage"><ClipboardList size={17}/>{t("navigation.orders")}</NavLink>
-   {user.role==="ADMIN"&&<><NavLink to="/dashboard"><LayoutDashboard size={17}/>{t("navigation.overview")}</NavLink><NavLink to="/admin/menu"><Package size={17}/>{t("navigation.menuManagement")}</NavLink><NavLink to="/admin/addons"><Plus size={17}/>{t("navigation.addons")}</NavLink><NavLink to="/admin/settings"><Settings2 size={17}/>{t("navigation.settings")}</NavLink></>}
+   {user.role==="ADMIN"&&<><NavLink to="/dashboard"><LayoutDashboard size={17}/>{t("navigation.overview")}</NavLink><NavLink to="/admin/menu"><Package size={17}/>{t("navigation.menuManagement")}</NavLink><NavLink to="/admin/settings"><Settings2 size={17}/>{t("navigation.settings")}</NavLink></>}
   </aside>
   <div className="workspace-content">{children}</div>
  </div>

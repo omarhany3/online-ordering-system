@@ -216,11 +216,12 @@ app.get("/api/v1/products/:id",wrap(async(req,res)=>{
  const product=await db.product.findFirst({where:{id,available:true},include:{category:true}});
  if(!product)return res.status(404).json({message:"Product not found"});
  const [productWithStock]=await addAvailableStock([product]);
- const addons=await db.addon.findMany({
+ const addonSettings=await db.addonSettings.findUnique({where:{id:"global"},select:{enabled:true}});
+ const addons=addonSettings?.enabled?await db.addon.findMany({
   where:{active:true,OR:[{availableForAll:true},{productAssignments:{some:{productId:id}}}]},
   orderBy:[{name:"asc"},{id:"asc"}],
   select:{id:true,name:true,description:true,price:true,imageUrl:true},
- });
+ }):[];
  res.json({product:{...productWithStock,addons}});
 }));
 const productCreate=z.object({
@@ -297,8 +298,22 @@ const addonUpdate=z.object({
  if(data.availableForAll===true&&data.productIds?.length)context.addIssue({code:"custom",path:["productIds"],message:"Product assignments are not used for add-ons available to all products."});
 });
 const addonInclude={productAssignments:{include:{product:{select:{id:true,name:true,available:true}}}}};
+const addonFeatureInput=z.object({enabled:z.boolean()}).strict();
 app.get("/api/v1/addons/all",auth,roles("ADMIN"),wrap(async(req,res)=>{
- res.json({items:await db.addon.findMany({include:addonInclude,orderBy:{createdAt:"desc"}})});
+ const [items,settings]=await Promise.all([
+  db.addon.findMany({include:addonInclude,orderBy:{createdAt:"desc"}}),
+  db.addonSettings.findUnique({where:{id:"global"},select:{enabled:true}}),
+ ]);
+ res.json({items,enabled:settings?.enabled??false});
+}));
+app.patch("/api/v1/addons/settings",auth,roles("ADMIN"),wrap(async(req,res)=>{
+ const {enabled}=addonFeatureInput.parse(req.body);
+ const settings=await db.addonSettings.upsert({
+  where:{id:"global"},
+  create:{id:"global",enabled},
+  update:{enabled},
+ });
+ res.json({enabled:settings.enabled});
 }));
 app.post("/api/v1/addons",auth,roles("ADMIN"),wrap(async(req,res)=>{
  const data=addonCreate.parse(req.body);

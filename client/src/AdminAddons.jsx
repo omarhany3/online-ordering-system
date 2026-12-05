@@ -1,5 +1,4 @@
 import {useCallback,useEffect,useState} from "react";
-import {Link} from "react-router-dom";
 import {useTranslation} from "react-i18next";
 import {Eye,EyeOff,Pencil,Plus,Trash2} from "lucide-react";
 import {api,money} from "./api";
@@ -11,6 +10,7 @@ const emptyAddon={name:"",description:"",price:"",imageUrl:"",availableForAll:tr
 export default function AdminAddons({user}){
  const{t}=useTranslation();
  const[addons,setAddons]=useState([]),[products,setProducts]=useState([]);
+ const[featureEnabled,setFeatureEnabled]=useState(false);
  const[form,setForm]=useState(emptyAddon),[editingId,setEditingId]=useState(null);
  const[loading,setLoading]=useState(true),[busy,setBusy]=useState(false);
  const[error,setError]=useState(""),[notice,setNotice]=useState("");
@@ -19,13 +19,13 @@ export default function AdminAddons({user}){
   setLoading(true);setError("");
   try{
    const[addonData,productData]=await Promise.all([api("/addons/all"),api("/products/all")]);
-   setAddons(addonData.items);setProducts(productData.items);
+   setAddons(addonData.items);setProducts(productData.items);setFeatureEnabled(addonData.enabled===true);
   }catch(e){setError(e.message)}
   finally{setLoading(false)}
  },[]);
  useEffect(()=>{if(user?.role==="ADMIN")load();else setLoading(false)},[load,user]);
 
- if(user?.role!=="ADMIN")return <section className="section page-section workspace-page"><div className="page-heading"><p className="eyebrow">{t("workspace.eyebrow")}</p><ScrollReveal as="h1">{t("addons.manageTitle")}</ScrollReveal></div><p>{t("workspace.adminRequired")} <Link to="/login">{t("adminMenu.signIn")}</Link></p></section>;
+ if(user?.role!=="ADMIN")return <p>{t("workspace.adminRequired")}</p>;
 
  function resetForm(){
   setEditingId(null);
@@ -53,6 +53,15 @@ export default function AdminAddons({user}){
   try{
    await api(`/addons/${addon.id}`,{method:"PATCH",body:JSON.stringify({active:!addon.active})});
    setNotice(addon.active?"disabled":"enabled");await load();
+  }catch(e){setError(e.message)}
+  finally{setBusy(false)}
+ }
+ async function toggleFeature(enabled){
+  setBusy(true);setError("");setNotice("");
+  try{
+   const result=await api("/addons/settings",{method:"PATCH",body:JSON.stringify({enabled})});
+   setFeatureEnabled(result.enabled);
+   setNotice(result.enabled?"featureEnabledNotice":"featureDisabledNotice");
   }catch(e){setError(e.message)}
   finally{setBusy(false)}
  }
@@ -84,11 +93,16 @@ export default function AdminAddons({user}){
    :current.productIds.filter(id=>id!==productId)}));
  }
 
- return <section className="section page-section workspace-page">
-  <div className="page-heading"><p className="eyebrow">{t("addons.eyebrow")}</p><ScrollReveal as="h1">{t("addons.manageTitle")}</ScrollReveal><ScrollReveal as="p" delay={70}>{t("addons.description")}</ScrollReveal></div>
+ return <div className="addon-admin-panel">
+  <div className="page-heading"><p className="eyebrow">{t("addons.eyebrow")}</p><ScrollReveal as="h2">{t("addons.manageTitle")}</ScrollReveal><ScrollReveal as="p" delay={70}>{t("addons.description")}</ScrollReveal></div>
   {error&&<p className="error" role="alert">{localizeApiError(error,t)}</p>}
   {notice&&<p className="success-message" role="status">{t(`addons.${notice}`)}</p>}
   {loading?<p className="status-message" role="status">{t("addons.loading")}</p>:<>
+   <label className="addon-feature-toggle">
+    <input type="checkbox" checked={featureEnabled} disabled={busy} onChange={event=>toggleFeature(event.target.checked)}/>
+    <span className="addon-feature-toggle__copy"><strong>{t("addons.featureToggle")}</strong><small>{t(featureEnabled?"addons.featureEnabledDescription":"addons.featureDisabledDescription")}</small></span>
+    <span className={featureEnabled?"availability":"availability availability--unavailable"}>{t(featureEnabled?"addons.featureEnabledStatus":"addons.featureDisabledStatus")}</span>
+   </label>
    <div className="addon-admin-layout">
     <form className="form-card addon-admin-form" onSubmit={saveAddon} onInvalid={event=>setLocalizedValidity(event,t)} onInput={clearLocalizedValidity} aria-busy={busy}>
      <ScrollReveal as="h2">{editingId?t("addons.edit"):t("addons.create")}</ScrollReveal>
@@ -126,5 +140,5 @@ export default function AdminAddons({user}){
    </div>
    <p className="summary-note">{t("addons.snapshotNote")}</p>
   </>}
- </section>;
+ </div>;
 }

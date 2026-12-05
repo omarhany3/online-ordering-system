@@ -1,9 +1,10 @@
 import {useCallback,useEffect,useState} from "react";
-import {Link} from "react-router-dom";
+import {Link,useSearchParams} from "react-router-dom";
 import {useTranslation} from "react-i18next";
 import {Eye,EyeOff,Pencil,Plus,Trash2} from "lucide-react";
 import {api,formatNumber,money} from "./api";
 import ScrollReveal from "./ScrollReveal";
+import AdminAddons from "./AdminAddons";
 import {clearLocalizedValidity,localizeApiError,setLocalizedValidity} from "./translationUtils";
 
 const emptyProduct={name:"",description:"",price:"",categoryId:"",inventoryMode:"TRACK_STOCK",stock:"100",imageUrl:""};
@@ -11,6 +12,7 @@ const slugify=value=>value.trim().toLowerCase().replace(/[^a-z0-9]+/g,"-").repla
 
 export default function AdminMenu({user}){
  const{t}=useTranslation();
+ const[searchParams,setSearchParams]=useSearchParams();
  const [categories,setCategories]=useState([]);
  const [products,setProducts]=useState([]);
  const [categoryForm,setCategoryForm]=useState({name:"",slug:""});
@@ -21,6 +23,7 @@ export default function AdminMenu({user}){
  const [busy,setBusy]=useState(false);
  const [error,setError]=useState("");
  const [notice,setNotice]=useState("");
+ const activeTab=searchParams.get("tab")==="addons"?"addons":"catalog";
 
  const load=useCallback(async()=>{
   setLoading(true);
@@ -106,9 +109,14 @@ export default function AdminMenu({user}){
 
  return <section className="section page-section workspace-page">
   <div className="page-heading"><p className="eyebrow">{t("adminMenu.eyebrow")}</p><ScrollReveal as="h1">{t("adminMenu.title")}</ScrollReveal><ScrollReveal as="p" delay={70}>{t("adminMenu.description")}</ScrollReveal></div>
+  <div className="admin-menu-tabs" role="group" aria-label={t("adminMenu.tabs")}>
+   <button className="admin-menu-tab" type="button" aria-controls="admin-menu-tabpanel" aria-pressed={activeTab==="catalog"} onClick={()=>setSearchParams({})}>{t("adminMenu.catalogTab")}</button>
+   <button className="admin-menu-tab" type="button" aria-controls="admin-menu-tabpanel" aria-pressed={activeTab==="addons"} onClick={()=>setSearchParams({tab:"addons"})}>{t("adminMenu.addonsTab")}</button>
+  </div>
   {error&&<p className="error" role="alert">{localizeApiError(error,t)}</p>}
   {notice&&<p className="success-message" role="status">{t(`adminMenu.${notice}`)}</p>}
-  {loading?<p className="status-message" role="status">{t("adminMenu.loading")}</p>:<>
+  <div id="admin-menu-tabpanel">
+  {activeTab==="addons"?<AdminAddons user={user}/>:loading?<p className="status-message" role="status">{t("adminMenu.loading")}</p>:<>
    <div className="admin-form-grid">
     <form className="form-card" onSubmit={saveCategory} onInvalid={event=>setLocalizedValidity(event,t)} onInput={clearLocalizedValidity} aria-busy={busy}>
      <ScrollReveal as="h2">{editingCategory?t("adminMenu.categoryEdit"):t("adminMenu.categoryAdd")}</ScrollReveal>
@@ -144,5 +152,6 @@ export default function AdminMenu({user}){
     <button className="button button--quiet button--compact" type="button" disabled={busy} onClick={()=>toggleAvailability(product)}>{product.available?<><EyeOff size={15}/>{t("adminMenu.hide")}</>:<><Eye size={15}/>{t("adminMenu.makeAvailable")}</>}</button></div>
    </article>)}</div>}
   </>}
+  </div>
  </section>;
 }

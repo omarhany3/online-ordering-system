@@ -1930,6 +1930,70 @@ img {
   gap: 18px;
 }
 
+.admin-menu-tabs {
+  display: flex;
+  margin: 0 0 24px;
+  gap: 4px;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.admin-menu-tab {
+  min-height: 44px;
+  padding: 8px 14px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  background: transparent;
+  color: var(--color-muted);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.admin-menu-tab[aria-pressed="true"] {
+  border-bottom-color: var(--color-brand);
+  background: var(--color-surface);
+  color: var(--color-charcoal);
+}
+
+.addon-admin-panel .page-heading h2 {
+  margin: 0;
+  color: var(--color-charcoal);
+  font-size: 24px;
+}
+
+.addon-feature-toggle {
+  display: flex;
+  margin: 0 0 22px;
+  padding: 16px;
+  align-items: center;
+  gap: 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  cursor: pointer;
+}
+
+.addon-feature-toggle input {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 auto;
+  accent-color: var(--color-brand);
+}
+
+.addon-feature-toggle__copy {
+  display: grid;
+  min-width: 0;
+  flex: 1;
+  gap: 4px;
+}
+
+.addon-feature-toggle__copy small {
+  color: var(--color-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 .addon-admin-layout {
   display: grid;
   margin-bottom: 30px;
@@ -2558,6 +2622,18 @@ img {
 
   .admin-form-grid {
     grid-template-columns: 1fr;
+  }
+
+  .admin-menu-tabs {
+    overflow-x: auto;
+  }
+
+  .admin-menu-tab {
+    flex: 0 0 auto;
+  }
+
+  .addon-feature-toggle {
+    align-items: flex-start;
   }
 
   .addon-admin-layout {

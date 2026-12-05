@@ -48,6 +48,7 @@ const apiErrorKeys={
  "Order status changed. Refresh and try again.":"errors.orderChanged",
  "Combine duplicate products into one cart line":"errors.duplicateProducts",
  "Combine identical product and add-on selections into one cart line":"errors.duplicateProducts",
+ "Add-ons are currently unavailable.":"errors.addonsDisabled",
  "A selected add-on is no longer available.":"errors.addonUnavailable",
  "A selected add-on is not available for this product.":"errors.addonNotAssigned",
  "An add-on can only be selected once per product.":"errors.duplicateAddons",

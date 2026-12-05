@@ -135,6 +135,12 @@ model Addon {
   @@index([active, name])
 }
 
+model AddonSettings {
+  id        String   @id @default("global")
+  enabled   Boolean  @default(false)
+  updatedAt DateTime @updatedAt
+}
+
 model ProductAddon {
   productId String
   addonId   String
