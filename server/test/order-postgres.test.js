@@ -332,9 +332,10 @@ if (!url) {
     assert.equal(mostExpensiveFirst.status, 200);
     assert.deepEqual(mostExpensiveFirst.body.items.slice(0, 3).map(item => item.id), [popular.id, middle.id, cheapest.id]);
 
+    const newUnordered = await product(100, randomUUID(), true, "TRACK_STOCK", "25.00", "New dish", listingCategory.id);
     const mostOrdered = await listing("most_ordered");
     assert.equal(mostOrdered.status, 200);
-    assert.deepEqual(mostOrdered.body.items.slice(0, 3).map(item => item.id), [popular.id, middle.id, cheapest.id]);
+    assert.deepEqual(mostOrdered.body.items.slice(0, 4).map(item => item.id), [popular.id, middle.id, cheapest.id, newUnordered.id]);
   });
 
   test("admins can permanently delete products without orders", async()=>{

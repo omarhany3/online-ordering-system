@@ -413,6 +413,7 @@ test("most-ordered product listing uses aggregate order ranking and preserves it
   const sql=parts.join("?");
   assert.match(sql,/SUM\(oi\."quantity"\)/);
   assert.match(sql,/'CANCELLED'/);
+  assert.match(sql,/CASE WHEN popularity\."unitsOrdered" IS NULL THEN p\."createdAt" END ASC/);
   return[{id:popular.id},{id:recent.id}];
  };
  db.product.findMany=async()=>[recent,popular];

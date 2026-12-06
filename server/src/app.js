@@ -192,7 +192,9 @@ app.get("/api/v1/products",wrap(async(req,res)=>{
     GROUP BY oi."productId"
    ) popularity ON popularity."productId" = p."id"
    WHERE ${Prisma.join(filters," AND ")}
-   ORDER BY COALESCE(popularity."unitsOrdered",0) DESC,p."createdAt" DESC,p."id" ASC
+   ORDER BY COALESCE(popularity."unitsOrdered",0) DESC,
+    CASE WHEN popularity."unitsOrdered" IS NULL THEN p."createdAt" END ASC,
+    p."createdAt" DESC,p."id" ASC
    LIMIT ${limit} OFFSET ${(page-1)*limit}
   `;
   const products=await db.product.findMany({
