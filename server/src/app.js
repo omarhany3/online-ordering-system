@@ -380,6 +380,8 @@ app.delete("/api/v1/products/:id",auth,roles("ADMIN"),wrap(async(req,res)=>{
  if(result.archived)return res.json({archived:true,message:"Product hidden to preserve order history"});
  res.sendStatus(204);
 }));
+const addonInventoryMode=z.enum(["TRACK_STOCK","ALWAYS_AVAILABLE"]);
+const addonStock=z.coerce.number().int().min(0).max(2147483647);
 const addonFields={
  name:z.string().trim().min(2).max(120),
  description:z.string().trim().max(2000).optional(),
@@ -388,8 +390,8 @@ const addonFields={
  availableForAll:z.boolean(),
  productIds:z.array(z.string().uuid().transform(id=>id.toLowerCase())).max(500).default([]),
  active:z.boolean().default(true),
- inventoryMode:z.enum(["TRACK_STOCK","ALWAYS_AVAILABLE"]).default("ALWAYS_AVAILABLE"),
- stock:z.coerce.number().int().min(0).max(2147483647).default(0),
+ inventoryMode:addonInventoryMode.default("ALWAYS_AVAILABLE"),
+ stock:addonStock.default(0),
 };
 const addonCreate=z.object(addonFields).strict().superRefine((data,context)=>{
  if(new Set(data.productIds).size!==data.productIds.length)context.addIssue({code:"custom",path:["productIds"],message:"A product can only be selected once."});
@@ -405,8 +407,8 @@ const addonUpdate=z.object({
  availableForAll:addonFields.availableForAll.optional(),
  productIds:z.array(z.string().uuid().transform(id=>id.toLowerCase())).max(500).optional(),
  active:z.boolean().optional(),
- inventoryMode:addonFields.inventoryMode.optional(),
- stock:addonFields.stock.optional(),
+ inventoryMode:addonInventoryMode.optional(),
+ stock:addonStock.optional(),
 }).strict().refine(data=>Object.keys(data).length>0,"Provide at least one field").superRefine((data,context)=>{
  if(data.productIds&&new Set(data.productIds).size!==data.productIds.length)context.addIssue({code:"custom",path:["productIds"],message:"A product can only be selected once."});
  if(data.availableForAll===true&&data.productIds?.length)context.addIssue({code:"custom",path:["productIds"],message:"Product assignments are not used for add-ons available to all products."});

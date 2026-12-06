@@ -274,6 +274,27 @@ test("administrator can create one add-on assigned to multiple products",async()
    assert.equal(transactionCount,0);
   }finally{db.$transaction=original}
  });
+test("partial add-on stock updates preserve the current inventory mode",async()=>{
+ const id="a9634cb7-72a3-4f90-b2d8-04ff5ff1c7ce";
+ const original=db.$transaction;
+ let updated;
+ const addon={id,availableForAll:true,inventoryMode:"TRACK_STOCK",stock:5,productAssignments:[]};
+ const tx={
+  $queryRaw:async()=>[{id}],
+  addon:{
+   findUnique:async()=>addon,
+   update:async({data})=>{updated=data;return {...addon,...data}},
+  },
+  orderItemAddon:{aggregate:async()=>({_sum:{quantity:2}})},
+ };
+ db.$transaction=async callback=>callback(tx);
+ try{
+  const response=await request(app).patch(`/api/v1/addons/${id}`).set("Authorization",bearer("ADMIN")).send({stock:5});
+  assert.equal(response.status,200,JSON.stringify(response.body));
+  assert.equal(updated.stock,5);
+  assert.equal(updated.inventoryMode,undefined);
+ }finally{db.$transaction=original}
+});
 test("administrator can create an Extra assigned to multiple products",async()=>{
  const productIds=["3b1f3297-f2d5-4c62-9aa4-b781c064ed42","d0c125c3-85b5-48ac-bbad-dce5e88f98de"];
  const extraId="4d439f50-3a4c-4c3b-9bb4-2b9ec173dca1";
