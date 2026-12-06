@@ -1,9 +1,9 @@
 import{lazy,memo,Suspense,useCallback,useEffect,useLayoutEffect,useRef,useState}from"react";
 import{Link,NavLink,Routes,Route,Navigate,useLocation,useNavigate,useParams}from"react-router-dom";
-import{ArrowLeft,ArrowRight,ArrowUpRight,Check,ChevronDown,ClipboardList,Clock3,Heart,Languages,LayoutDashboard,LayoutGrid,List,LogOut,MapPin,Menu as MenuIcon,Minus,Package,Phone,Plus,Search,Send,Settings2,ShoppingBag,Star,Trash2,Truck,UtensilsCrossed,Users,X}from"lucide-react";
+import{ArrowLeft,ArrowRight,ArrowUpRight,Check,ChevronDown,ClipboardList,Clock3,Heart,Languages,LayoutDashboard,LayoutGrid,List,LogOut,MapPin,Menu as MenuIcon,Minus,Package,Phone,Plus,Search,Send,Settings2,ShoppingBag,Star,Trash2,Truck,UserRound,UtensilsCrossed,Users,X}from"lucide-react";
 import{useTranslation}from"react-i18next";
 import{io}from"socket.io-client";
-import{api,user,save,clear,formatNumber,money,token}from"./api";
+import{api,user,save,saveUser,clear,formatNumber,money,token}from"./api";
 import{cartItemTotal,cartLineKey,cartOrderItems,mergeCartItem}from"./cart-utils";
 import ScrollReveal from"./ScrollReveal";
 import{localizeApiError,localizeNotification,localizedStatus,setLocalizedValidity,clearLocalizedValidity}from"./translationUtils";
@@ -121,6 +121,8 @@ export default function App(){
   return false;
  },[favoriteIds,nav,u]);
  const logout=()=>{api("/auth/logout",{method:"POST",body:JSON.stringify({refreshToken:localStorage.getItem("refreshToken")})}).catch(()=>{});clear();setU(null);setCart([]);nav("/")};
+ const updateUser=useCallback(value=>{saveUser(value);setU(value)},[]);
+ const updateSession=useCallback(data=>{save(data);setU(data.user)},[]);
  return <div className="app-shell">
   <header className="site-header">
    <div className="site-header__inner">
@@ -140,7 +142,7 @@ export default function App(){
       <div className="language-menu" id="language-menu" role="menu" aria-label={t("navigation.language")} hidden={!languageOpen}>{["en","ar"].map(language=><button className={`language-option${(i18n.resolvedLanguage==="ar"?"ar":"en")===language?" is-selected":""}`} key={language} type="button" role="menuitemradio" aria-checked={(i18n.resolvedLanguage==="ar"?"ar":"en")===language} onClick={()=>{void i18n.changeLanguage(language);setLanguageOpen(false)}}>{t(language==="ar"?"navigation.arabicName":"navigation.englishName")}{(i18n.resolvedLanguage==="ar"?"ar":"en")===language&&<Check size={15}/>}</button>)}</div>
      </div>
      <Link className="cart-link" to="/cart" aria-label={t("navigation.cartAria",{count:formatNumber(cart.reduce((sum,item)=>sum+item.quantity,0))})}><ShoppingBag size={18}/><span>{t("navigation.cart")}</span><span className="cart-count" key={cart.reduce((sum,item)=>sum+item.quantity,0)} dir="ltr">{formatNumber(cart.reduce((sum,item)=>sum+item.quantity,0))}</span></Link>
-     {u?<><span className="header-user" dir="auto">{u.name}</span><button className="icon-button" type="button" aria-label={t("navigation.signOut")} onClick={logout}><LogOut size={18}/></button></>:<Link className="button button--dark button--small" to="/login">{t("navigation.signIn")}</Link>}
+     {u?<><Link className="header-account-link" to="/account" aria-label={t("account.open")} title={t("account.open")}><UserRound size={18}/><span className="header-user" dir="auto">{u.name}</span></Link><button className="icon-button" type="button" aria-label={t("navigation.signOut")} onClick={logout}><LogOut size={18}/></button></>:<Link className="button button--dark button--small" to="/login">{t("navigation.signIn")}</Link>}
     </div>
    </div>
   </header>
@@ -154,6 +156,7 @@ export default function App(){
     <Route path="/cart" element={<Cart cart={cart} setCart={setCart} u={u}/>}/>
     <Route path="/checkout" element={<Checkout cart={cart} setCart={setCart} featureSettings={featureSettings}/>}/>
     <Route path="/orders" element={<Orders cart={cart} setCart={setCart} featureSettings={featureSettings}/>}/>
+    <Route path="/account" element={u?<AccountSettings u={u} onUserUpdated={updateUser} onSessionUpdated={updateSession}/>:<Navigate to="/login" replace/>}/>
     <Route path="/favorites" element={<Favorites user={u} favoriteIds={favoriteIds} toggleFavorite={toggleFavorite} add={addToCart}/>}/>
     <Route path="/manage" element={<WorkspaceLayout user={u}><Manage u={u}/></WorkspaceLayout>}/>
     <Route path="/dashboard" element={<WorkspaceLayout user={u}><Dashboard u={u}/></WorkspaceLayout>}/>
@@ -645,6 +648,80 @@ function Auth({mode,done}){
    <button className="button button--primary button--full" disabled={busy}>{busy?t("authentication.pleaseWait"):mode==="login"?t("authentication.signIn"):t("authentication.createAccount")}</button>
    <p className="auth-switch">{mode==="login"?t("authentication.newCustomer"):t("authentication.existingCustomer")} <Link to={mode==="login"?"/register":"/login"}>{mode==="login"?t("authentication.createAccount"):t("authentication.signIn")}</Link></p>
   </form>
+ </section>
+}
+function AccountSettings({u,onUserUpdated,onSessionUpdated}){
+ const{t}=useTranslation();
+ const[details,setDetails]=useState({name:u.name||"",email:u.email||"",phone:u.phone||""});
+ const[passwords,setPasswords]=useState({currentPassword:"",newPassword:"",confirmPassword:""});
+ const[profilePassword,setProfilePassword]=useState("");
+ const[loading,setLoading]=useState(true),[busy,setBusy]=useState(""),[error,setError]=useState(""),[notice,setNotice]=useState("");
+ const emailChanged=details.email.trim().toLowerCase()!==(u.email||"").toLowerCase();
+ useEffect(()=>{
+  let active=true;
+  api("/auth/me").then(data=>{
+   if(!data.user)throw Error("Record not found");
+   if(!active)return;
+   setDetails({name:data.user.name||"",email:data.user.email||"",phone:data.user.phone||""});
+   onUserUpdated(data.user);
+  }).catch(loadError=>{if(active)setError(loadError.message)}).finally(()=>{if(active)setLoading(false)});
+  return()=>{active=false};
+ },[u.id,onUserUpdated]);
+ async function saveProfile(event){
+  event.preventDefault();
+  setBusy("profile");setError("");setNotice("");
+  try{
+   const data=await api("/auth/profile",{method:"PATCH",body:JSON.stringify({
+    name:details.name.trim(),
+    email:details.email.trim(),
+    phone:details.phone.trim()||null,
+    ...(emailChanged?{currentPassword:profilePassword}:{}),
+   })});
+   setDetails({name:data.user.name,email:data.user.email,phone:data.user.phone||""});
+   setProfilePassword("");
+   onUserUpdated(data.user);
+   setNotice(t("account.profileSaved"));
+  }catch(saveError){setError(saveError.message)}
+  finally{setBusy("")}
+ }
+ async function changePassword(event){
+  event.preventDefault();
+  if(passwords.newPassword!==passwords.confirmPassword){setError(t("account.passwordMismatch"));return}
+  setBusy("password");setError("");setNotice("");
+  try{
+   const data=await api("/auth/password",{method:"PATCH",body:JSON.stringify({
+    currentPassword:passwords.currentPassword,
+    newPassword:passwords.newPassword,
+   })});
+   onSessionUpdated(data);
+   setPasswords({currentPassword:"",newPassword:"",confirmPassword:""});
+   setNotice(t("account.passwordSaved"));
+  }catch(saveError){setError(saveError.message)}
+  finally{setBusy("")}
+ }
+ return <section className="section page-section account-section">
+  <div className="account-heading"><p className="eyebrow">{t("account.eyebrow")}</p><ScrollReveal as="h1">{t("account.title")}</ScrollReveal><p className="auth-intro">{t("account.description")}</p></div>
+  {error&&<p className="error account-feedback" role="alert">{localizeApiError(error,t)}</p>}
+  {notice&&<p className="success-message account-feedback" role="status">{notice}</p>}
+  {loading?<p className="status-message" role="status">{t("account.loading")}</p>:<div className="account-settings-grid">
+   <form className="form-card account-card" onSubmit={saveProfile} onInvalid={event=>setLocalizedValidity(event,t)} onInput={clearLocalizedValidity} aria-busy={busy==="profile"}>
+    <h2>{t("account.profileTitle")}</h2>
+    <p className="account-card__description">{t("account.profileDescription")}</p>
+    <label>{t("authentication.name")}<input autoComplete="name" required minLength={2} maxLength={100} value={details.name} onChange={event=>setDetails(current=>({...current,name:event.target.value}))}/></label>
+    <label>{t("authentication.email")}<input autoComplete="email" type="email" dir="ltr" required maxLength={254} value={details.email} onChange={event=>setDetails(current=>({...current,email:event.target.value}))}/></label>
+    {emailChanged&&<label>{t("account.currentPassword")}<input autoComplete="current-password" type="password" required maxLength={200} value={profilePassword} onChange={event=>setProfilePassword(event.target.value)}/></label>}
+    <label>{t("account.phone")}<input autoComplete="tel" type="tel" maxLength={40} dir="auto" value={details.phone} onChange={event=>setDetails(current=>({...current,phone:event.target.value}))}/></label>
+    <button className="button button--primary button--full" disabled={busy!==""}>{busy==="profile"?t("common.saving"):t("account.saveProfile")}</button>
+   </form>
+   <form className="form-card account-card" onSubmit={changePassword} onInvalid={event=>setLocalizedValidity(event,t)} onInput={clearLocalizedValidity} aria-busy={busy==="password"}>
+    <h2>{t("account.passwordTitle")}</h2>
+    <p className="account-card__description">{t("account.passwordDescription")}</p>
+    <label>{t("account.currentPassword")}<input autoComplete="current-password" type="password" required maxLength={200} value={passwords.currentPassword} onChange={event=>setPasswords(current=>({...current,currentPassword:event.target.value}))}/></label>
+    <label>{t("account.newPassword")}<input autoComplete="new-password" type="password" required minLength={8} maxLength={200} value={passwords.newPassword} onChange={event=>setPasswords(current=>({...current,newPassword:event.target.value}))}/></label>
+    <label>{t("account.confirmPassword")}<input autoComplete="new-password" type="password" required minLength={8} maxLength={200} value={passwords.confirmPassword} onChange={event=>setPasswords(current=>({...current,confirmPassword:event.target.value}))}/></label>
+    <button className="button button--primary button--full" disabled={busy!==""}>{busy==="password"?t("common.saving"):t("account.savePassword")}</button>
+   </form>
+  </div>}
  </section>
 }
 function Orders({cart,setCart,featureSettings}){

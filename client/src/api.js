@@ -102,6 +102,9 @@ export function save(data){
  localStorage.setItem("refreshToken",data.refreshToken);
  localStorage.setItem("user",JSON.stringify(data.user));
 }
+export function saveUser(value){
+ localStorage.setItem("user",JSON.stringify(value));
+}
 export function clear(){
  localStorage.removeItem("accessToken");
  localStorage.removeItem("refreshToken");

@@ -18,6 +18,7 @@ if (!url) {
   process.env.PAYMOB_HMAC_SECRET = "unit-test-hmac-secret";
   process.env.PAYMOB_NOTIFICATION_URL = "https://payments.example.test/api/v1/paymob/webhook";
   const request = require("supertest");
+  const bcrypt = require("bcryptjs");
   const app = require("../src/app");
   const db = require("../src/db");
   const {sign, refresh, hash} = require("../src/auth");
@@ -218,6 +219,79 @@ if (!url) {
     assert.equal(response.status, 201, JSON.stringify(response.body));
     return response.body.order;
   }
+
+  test("customers can update personal details and must verify email changes",async()=>{
+    const oldPassword="profile-old-password";
+    const account=await db.user.create({data:{
+      role:"CUSTOMER",name:"Profile Customer",email:`profile-${run}@example.test`,
+      passwordHash:await bcrypt.hash(oldPassword,8),
+    }});
+    users.push(account);
+    const authorization=`Bearer ${sign(account)}`;
+
+    const details=await api.patch("/api/v1/auth/profile").set("Authorization",authorization).send({
+      name:"Updated Customer",email:account.email,phone:"+201000000123",
+    });
+    assert.equal(details.status,200,JSON.stringify(details.body));
+    assert.equal(details.body.user.name,"Updated Customer");
+    assert.equal(details.body.user.phone,"+201000000123");
+    assert.equal(Object.hasOwn(details.body.user,"passwordHash"),false);
+
+    const rejected=await api.patch("/api/v1/auth/profile").set("Authorization",authorization).send({
+      name:"Updated Customer",email:`changed-${run}@example.test`,phone:"+201000000123",currentPassword:"wrong-password",
+    });
+    assert.equal(rejected.status,403);
+
+    const changed=await api.patch("/api/v1/auth/profile").set("Authorization",authorization).send({
+      name:"Updated Customer",email:`changed-${run}@example.test`,phone:"+201000000123",currentPassword:oldPassword,
+    });
+    assert.equal(changed.status,200,JSON.stringify(changed.body));
+    assert.equal(changed.body.user.email,`changed-${run}@example.test`);
+
+    const duplicate=await api.patch("/api/v1/auth/profile").set("Authorization",authorization).send({
+      name:"Updated Customer",email:bob.email,phone:"+201000000123",currentPassword:oldPassword,
+    });
+    assert.equal(duplicate.status,409);
+
+    const current=await api.get("/api/v1/auth/me").set("Authorization",authorization);
+    assert.equal(current.status,200,JSON.stringify(current.body));
+    assert.equal(current.body.user.email,`changed-${run}@example.test`);
+    assert.equal(current.body.user.phone,"+201000000123");
+    assert.equal(Object.hasOwn(current.body.user,"passwordHash"),false);
+  });
+
+  test("password changes verify the current password and rotate refresh sessions",async()=>{
+    const oldPassword="password-before-change";
+    const account=await db.user.create({data:{
+      role:"CUSTOMER",name:"Password Customer",email:`password-${run}@example.test`,
+      passwordHash:await bcrypt.hash(oldPassword,8),
+    }});
+    users.push(account);
+    const authorization=`Bearer ${sign(account)}`;
+    const oldRefresh=refresh(account);
+    const oldTokenRecord=await db.refreshToken.create({data:{
+      tokenHash:hash(oldRefresh),userId:account.id,expiresAt:new Date(Date.now()+604800000),
+    }});
+
+    const rejected=await api.patch("/api/v1/auth/password").set("Authorization",authorization).send({
+      currentPassword:"wrong-password",newPassword:"a-better-password",
+    });
+    assert.equal(rejected.status,403);
+    assert.equal((await db.refreshToken.findUnique({where:{id:oldTokenRecord.id}})).revokedAt,null);
+
+    const changed=await api.patch("/api/v1/auth/password").set("Authorization",authorization).send({
+      currentPassword:oldPassword,newPassword:"a-better-password",
+    });
+    assert.equal(changed.status,200,JSON.stringify(changed.body));
+    assert.ok(changed.body.accessToken);
+    assert.ok(changed.body.refreshToken);
+    assert.equal(Object.hasOwn(changed.body.user,"passwordHash"),false);
+    const saved=await db.user.findUnique({where:{id:account.id}});
+    assert.equal(await bcrypt.compare("a-better-password",saved.passwordHash),true);
+    assert.ok((await db.refreshToken.findUnique({where:{id:oldTokenRecord.id}})).revokedAt);
+    assert.ok(await db.refreshToken.findUnique({where:{tokenHash:hash(changed.body.refreshToken)}}));
+    assert.equal((await api.post("/api/v1/auth/refresh").send({refreshToken:oldRefresh})).status,401);
+  });
 
   test("admins can deliver confirmed orders directly and published reviews appear in product results", async()=>{
     const enabled=await setFeatureEnabled("customer_reviews",true);

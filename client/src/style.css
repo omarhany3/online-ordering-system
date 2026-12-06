@@ -314,6 +314,23 @@ img {
   white-space: nowrap;
 }
 
+.header-account-link {
+  display: inline-flex;
+  min-height: 38px;
+  padding: 0 7px;
+  align-items: center;
+  gap: 7px;
+  border-radius: var(--radius-sm);
+  color: var(--color-ink);
+  text-decoration: none;
+}
+
+.header-account-link:hover,
+.header-account-link:focus-visible {
+  background: var(--color-page);
+  color: var(--color-brand-dark);
+}
+
 .icon-button,
 .mobile-menu-toggle {
   display: inline-grid;
@@ -1613,6 +1630,60 @@ img {
 .auth-switch a {
   color: var(--color-secondary);
   font-weight: 700;
+}
+
+.account-section {
+  display: block;
+  min-height: 70vh;
+}
+
+.account-heading {
+  max-width: 900px;
+  margin: 0 auto 22px;
+}
+
+.account-heading h1 {
+  margin: 0;
+  color: var(--color-charcoal);
+  font-size: 30px;
+  letter-spacing: -1px;
+}
+
+.account-heading .auth-intro {
+  margin-bottom: 0;
+}
+
+.account-settings-grid {
+  display: grid;
+  max-width: 900px;
+  margin: 0 auto;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  align-items: start;
+  gap: 18px;
+}
+
+.account-card {
+  min-width: 0;
+}
+
+.account-card > h2 {
+  margin-bottom: 8px;
+}
+
+.account-card__description {
+  margin: 0 0 20px;
+  color: var(--color-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.account-card > .button {
+  margin-top: 4px;
+}
+
+.account-feedback {
+  max-width: 900px;
+  margin: 0 auto 16px;
 }
 
 .contact-layout {

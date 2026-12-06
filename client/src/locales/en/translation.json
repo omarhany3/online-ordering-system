@@ -201,6 +201,26 @@
     "existingCustomer": "Already have an account?",
     "invalidCredentials": "Email or password is incorrect."
   },
+  "account": {
+    "open": "Open account settings",
+    "eyebrow": "Your account",
+    "title": "Account settings",
+    "description": "Update your personal details and keep your sign-in secure.",
+    "loading": "Loading your account details…",
+    "profileTitle": "Personal details",
+    "profileDescription": "Keep your name and contact details up to date. Your current password is needed to change your email.",
+    "phone": "Phone number",
+    "currentPassword": "Current password",
+    "saveProfile": "Save personal details",
+    "profileSaved": "Your personal details have been updated.",
+    "passwordTitle": "Change password",
+    "passwordDescription": "Use at least 8 characters. Other devices will need to sign in again after the password changes.",
+    "newPassword": "New password",
+    "confirmPassword": "Confirm new password",
+    "passwordMismatch": "The new passwords do not match.",
+    "savePassword": "Update password",
+    "passwordSaved": "Your password has been changed. Other devices will need to sign in again."
+  },
   "orders": {
     "eyebrow": "Your account",
     "title": "My orders",
@@ -669,6 +689,7 @@
   "errors": {
     "invalidResponse": "The server returned an invalid response.",
     "requestFailed": "The request could not be completed.",
+    "currentPasswordInvalid": "The current password is incorrect.",
     "network": "Could not connect to the server. Check your connection and try again.",
     "sessionExpired": "Your session expired. Please sign in again.",
     "authenticationRequired": "Please sign in to continue.",

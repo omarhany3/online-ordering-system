@@ -5,7 +5,7 @@ process.env.PAYMOB_PUBLIC_KEY="pk_test_unit";
 process.env.PAYMOB_INTEGRATION_ID="123456";
 process.env.PAYMOB_HMAC_SECRET="unit-test-hmac-secret";
 process.env.PAYMOB_NOTIFICATION_URL="https://payments.example.test/api/v1/paymob/webhook";
-const test=require("node:test"),assert=require("node:assert/strict"),request=require("supertest"),app=require("../src/app"),db=require("../src/db"),{sign}=require("../src/auth");
+const test=require("node:test"),assert=require("node:assert/strict"),request=require("supertest"),bcrypt=require("bcryptjs"),app=require("../src/app"),db=require("../src/db"),{sign,hash}=require("../src/auth");
 const bearer=role=>`Bearer ${sign({id:`test-${role.toLowerCase()}`,role,email:`${role.toLowerCase()}@example.test`})}`;
 test("health returns status ok",async()=>{const r=await request(app).get("/api/health");assert.equal(r.status,200);assert.equal(r.body.status,"ok")});
 test("API accepts forwarded client IPs from its configured reverse proxy",async()=>{
@@ -365,6 +365,93 @@ test("card checkout rejects an unconfigured Paymob test environment before creat
 });
 test("upload-like protected resources are not public",async()=>assert.equal((await request(app).patch("/api/v1/orders/x/status").send({status:"READY"})).status,401));
 test("login validates email",async()=>assert.equal((await request(app).post("/api/v1/auth/login").send({email:"bad",password:"x"})).status,400));
+test("account profile and password routes require authentication",async()=>{
+ assert.equal((await request(app).get("/api/v1/auth/me")).status,401);
+ assert.equal((await request(app).patch("/api/v1/auth/profile").send({})).status,401);
+ assert.equal((await request(app).patch("/api/v1/auth/password").send({})).status,401);
+});
+test("account profile and password inputs are validated before database access",async()=>{
+ const authorization=bearer("CUSTOMER");
+ const profile=await request(app).patch("/api/v1/auth/profile").set("Authorization",authorization)
+  .send({name:"A",email:"not-an-email",phone:12});
+ assert.equal(profile.status,400);
+ const password=await request(app).patch("/api/v1/auth/password").set("Authorization",authorization)
+  .send({currentPassword:"",newPassword:"short"});
+ assert.equal(password.status,400);
+});
+test("profile changes protect email updates and return only public account fields",async()=>{
+ const original={findUnique:db.user.findUnique,update:db.user.update};
+ const account={id:"profile-customer",name:"Profile Customer",email:"profile@example.test",phone:null,role:"CUSTOMER",passwordHash:await bcrypt.hash("correct-password",4)};
+ const authorization=`Bearer ${sign(account)}`;
+ db.user.findUnique=async()=>({email:account.email,passwordHash:account.passwordHash});
+ db.user.update=async({data})=>{
+  Object.assign(account,data);
+  const {passwordHash,...user}=account;
+  return user;
+ };
+ try{
+  const unauthorizedChange=await request(app).patch("/api/v1/auth/profile").set("Authorization",authorization).send({
+   name:"Profile Customer",email:"changed@example.test",phone:null,
+  });
+  assert.equal(unauthorizedChange.status,403);
+  const details=await request(app).patch("/api/v1/auth/profile").set("Authorization",authorization).send({
+   name:"Updated Customer",email:account.email,phone:"+201000000123",
+  });
+  assert.equal(details.status,200,JSON.stringify(details.body));
+  assert.equal(details.body.user.name,"Updated Customer");
+  assert.equal(details.body.user.phone,"+201000000123");
+  assert.equal(Object.hasOwn(details.body.user,"passwordHash"),false);
+  const wrongPassword=await request(app).patch("/api/v1/auth/profile").set("Authorization",authorization).send({
+   name:"Updated Customer",email:"changed@example.test",phone:"+201000000123",currentPassword:"wrong-password",
+  });
+  assert.equal(wrongPassword.status,403);
+  const changed=await request(app).patch("/api/v1/auth/profile").set("Authorization",authorization).send({
+   name:"Updated Customer",email:"changed@example.test",phone:"+201000000123",currentPassword:"correct-password",
+  });
+  assert.equal(changed.status,200,JSON.stringify(changed.body));
+  assert.equal(changed.body.user.email,"changed@example.test");
+ }finally{
+  db.user.findUnique=original.findUnique;
+  db.user.update=original.update;
+ }
+});
+test("password changes verify credentials and replace refresh sessions",async()=>{
+ const original={findUnique:db.user.findUnique,transaction:db.$transaction};
+ const account={id:"password-customer",name:"Password Customer",email:"password@example.test",phone:null,role:"CUSTOMER",passwordHash:await bcrypt.hash("old-password",4)};
+ const authorization=`Bearer ${sign(account)}`;
+ let revokedAt=null,createdTokenHash=null;
+ const tx={
+  user:{update:async({data})=>{
+   account.passwordHash=data.passwordHash;
+   const {passwordHash,...user}=account;
+   return user;
+  }},
+  refreshToken:{
+   updateMany:async({data})=>{revokedAt=data.revokedAt;return{count:1}},
+   create:async({data})=>{createdTokenHash=data.tokenHash;return data},
+  },
+ };
+ db.user.findUnique=async()=>({id:account.id,passwordHash:account.passwordHash});
+ db.$transaction=async callback=>callback(tx);
+ try{
+  const wrong=await request(app).patch("/api/v1/auth/password").set("Authorization",authorization).send({
+   currentPassword:"wrong-password",newPassword:"new-password-123",
+  });
+  assert.equal(wrong.status,403);
+  assert.equal(revokedAt,null);
+  const changed=await request(app).patch("/api/v1/auth/password").set("Authorization",authorization).send({
+   currentPassword:"old-password",newPassword:"new-password-123",
+  });
+  assert.equal(changed.status,200,JSON.stringify(changed.body));
+  assert.equal(await bcrypt.compare("new-password-123",account.passwordHash),true);
+  assert.ok(revokedAt instanceof Date);
+  assert.equal(createdTokenHash,hash(changed.body.refreshToken));
+  assert.equal(Object.hasOwn(changed.body.user,"passwordHash"),false);
+ }finally{
+  db.user.findUnique=original.findUnique;
+  db.$transaction=original.transaction;
+ }
+});
 test("register validates password length",async()=>assert.equal((await request(app).post("/api/v1/auth/register").send({name:"A User",email:"a@example.com",password:"123"})).status,400));
 test("logout endpoint returns success",async()=>assert.equal((await request(app).post("/api/v1/auth/logout").send({})).status,200));
 test("refresh requires a stored token",async()=>assert.equal((await request(app).post("/api/v1/auth/refresh").send({})).status,400));
@@ -406,7 +493,7 @@ test("product listing validates pagination and category filters",async()=>{
 test("most-ordered product listing uses aggregate order ranking and preserves its order",async()=>{
  const popular={id:"popular",name:"Popular dish",description:null,price:"40.00",imageUrl:null,available:true,stock:0,inventoryMode:"ALWAYS_AVAILABLE",category:null,createdAt:new Date()};
  const recent={...popular,id:"recent",name:"Recently added"};
- const original={query:db.$queryRaw,findMany:db.product.findMany,count:db.product.count,featureSettings:db.featureSetting.findMany,optionGroups:db.productOptionGroup.findMany};
+ const original={query:db.$queryRaw,findMany:db.product.findMany,count:db.product.count,featureSettings:db.featureSetting.findMany,reviewSetting:db.featureSetting.findUnique,optionGroups:db.productOptionGroup.findMany};
  let queryCount=0;
  db.$queryRaw=async parts=>{
   queryCount++;
@@ -419,6 +506,7 @@ test("most-ordered product listing uses aggregate order ranking and preserves it
  db.product.findMany=async()=>[recent,popular];
  db.product.count=async()=>2;
  db.featureSetting.findMany=async()=>[];
+ db.featureSetting.findUnique=async()=>({enabled:false});
  db.productOptionGroup.findMany=async()=>[];
  try{
   const response=await request(app).get("/api/v1/products?sortBy=most_ordered");
@@ -430,6 +518,7 @@ test("most-ordered product listing uses aggregate order ranking and preserves it
   db.product.findMany=original.findMany;
   db.product.count=original.count;
   db.featureSetting.findMany=original.featureSettings;
+  db.featureSetting.findUnique=original.reviewSetting;
   db.productOptionGroup.findMany=original.optionGroups;
  }
 });
