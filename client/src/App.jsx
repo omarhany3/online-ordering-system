@@ -395,6 +395,7 @@ function ProductDetails({add,favoriteIds,toggleFavorite}){
         if(group.selectionType==="SINGLE")setSelectedOptionIds(ids=>[...ids.filter(id=>!group.options.some(item=>item.id===id)),option.id]);
         else setSelectedOptionIds(ids=>event.target.checked?[...ids,option.id]:ids.filter(id=>id!==option.id));
        }}/>
+       {option.imageUrl&&<ProductImage src={option.imageUrl} alt="" className="addon-choice__image" width={100} height={100}/>}
        <span className="addon-choice__copy"><strong dir="auto">{optionName}</strong></span>
        {Number(option.price)>0&&<span className="addon-choice__price" dir="auto">+{money(option.price)}</span>}
       </label>

@@ -148,6 +148,18 @@ test("feature settings reject unsupported keys and malformed configuration",asyn
   .set("Authorization",bearer("ADMIN")).send({enabled:true});
  assert.equal(response.status,400);
 });
+test("option group choices validate optional image URLs",async()=>{
+ const response=await request(app).post("/api/v1/options/groups")
+  .set("Authorization",bearer("ADMIN"))
+  .send({
+   kind:"VARIANT",nameEn:"Size",nameAr:"الحجم",selectionType:"SINGLE",
+   scope:"SELECTED_PRODUCTS",required:true,minSelections:1,maxSelections:1,
+   displayOrder:0,active:true,productIds:["8f12450c-b269-4a2c-b44a-968caa1a22d1"],categoryIds:[],
+   options:[{nameEn:"Single",nameAr:"مفرد",imageUrl:"not a URL",price:0,displayOrder:0}],
+  });
+ assert.equal(response.status,400);
+ assert.ok(response.body.errors.some(issue=>issue.path.includes("imageUrl")));
+});
 test("administrator can persist the global add-on availability setting",async()=>{
  const original=db.addonSettings.upsert;
  const saved=[];

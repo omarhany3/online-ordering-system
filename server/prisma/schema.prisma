@@ -220,6 +220,7 @@ model ProductOption {
   groupId      String
   nameEn       String
   nameAr       String
+  imageUrl     String?
   price        Decimal                   @default(0) @db.Decimal(10, 2)
   isDefault    Boolean                   @default(false)
   active       Boolean                   @default(true)

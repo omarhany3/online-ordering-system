@@ -1,10 +1,11 @@
-import {useCallback,useEffect,useState} from "react";
+import {useCallback,useEffect,useRef,useState} from "react";
 import {Link,useSearchParams} from "react-router-dom";
 import {useTranslation} from "react-i18next";
-import {Eye,EyeOff,Pencil,Plus,Trash2} from "lucide-react";
+import {AlertTriangle,Eye,EyeOff,Pencil,Plus,Trash2} from "lucide-react";
 import {api,formatNumber,money} from "./api";
 import ScrollReveal from "./ScrollReveal";
 import AdminAddons from "./AdminAddons";
+import AdminOptionGroups from "./AdminOptionGroups";
 import {clearLocalizedValidity,localizeApiError,setLocalizedValidity} from "./translationUtils";
 
 const emptyProduct={name:"",description:"",price:"",categoryId:"",inventoryMode:"TRACK_STOCK",stock:"100",imageUrl:""};
@@ -23,7 +24,9 @@ export default function AdminMenu({user}){
  const [busy,setBusy]=useState(false);
  const [error,setError]=useState("");
  const [notice,setNotice]=useState("");
- const activeTab=searchParams.get("tab")==="addons"?"addons":"catalog";
+ const [deleteTarget,setDeleteTarget]=useState(null);
+ const deleteDialogRef=useRef(null);
+ const activeTab=searchParams.get("tab")==="addons"?"addons":searchParams.get("tab")==="options"?"options":"catalog";
 
  const load=useCallback(async()=>{
   setLoading(true);
@@ -37,6 +40,10 @@ export default function AdminMenu({user}){
   finally{setLoading(false)}
  },[]);
  useEffect(()=>{if(user?.role==="ADMIN")load()},[load,user]);
+ useEffect(()=>{
+  const dialog=deleteDialogRef.current;
+  if(deleteTarget&&dialog&&!dialog.open)dialog.showModal();
+ },[deleteTarget]);
 
  if(user?.role!=="ADMIN")return <section className="section page-section"><div className="page-heading"><p className="eyebrow">{t("workspace.eyebrow")}</p><ScrollReveal as="h1">{t("adminMenu.title")}</ScrollReveal></div><p>{t("adminMenu.administratorRequired")} <Link to="/login">{t("adminMenu.signIn")}</Link></p></section>;
 
@@ -93,6 +100,16 @@ export default function AdminMenu({user}){
   finally{setBusy(false)}
  }
 
+ async function deleteProduct(product){
+  setBusy(true);setError("");setNotice("");
+  try{
+   const result=await api(`/products/${product.id}`,{method:"DELETE"});
+   setNotice(result.archived?"productArchived":"productDeleted");
+   await load();
+  }catch(e){setError(e.message)}
+  finally{setBusy(false)}
+ }
+
  function editProduct(product){
   setEditingProduct(product.id);
   setProductForm({
@@ -111,12 +128,13 @@ export default function AdminMenu({user}){
   <div className="page-heading"><p className="eyebrow">{t("adminMenu.eyebrow")}</p><ScrollReveal as="h1">{t("adminMenu.title")}</ScrollReveal><ScrollReveal as="p" delay={70}>{t("adminMenu.description")}</ScrollReveal></div>
   <div className="admin-menu-tabs" role="group" aria-label={t("adminMenu.tabs")}>
    <button className="admin-menu-tab" type="button" aria-controls="admin-menu-tabpanel" aria-pressed={activeTab==="catalog"} onClick={()=>setSearchParams({})}>{t("adminMenu.catalogTab")}</button>
+   <button className="admin-menu-tab" type="button" aria-controls="admin-menu-tabpanel" aria-pressed={activeTab==="options"} onClick={()=>setSearchParams({tab:"options"})}>{t("adminMenu.optionsTab")}</button>
    <button className="admin-menu-tab" type="button" aria-controls="admin-menu-tabpanel" aria-pressed={activeTab==="addons"} onClick={()=>setSearchParams({tab:"addons"})}>{t("adminMenu.addonsTab")}</button>
   </div>
   {error&&<p className="error" role="alert">{localizeApiError(error,t)}</p>}
   {notice&&<p className="success-message" role="status">{t(`adminMenu.${notice}`)}</p>}
   <div id="admin-menu-tabpanel">
-  {activeTab==="addons"?<AdminAddons user={user}/>:loading?<p className="status-message" role="status">{t("adminMenu.loading")}</p>:<>
+  {activeTab==="addons"?<AdminAddons user={user}/>:activeTab==="options"?<AdminOptionGroups/>:loading?<p className="status-message" role="status">{t("adminMenu.loading")}</p>:<>
    <div className="admin-form-grid">
     <form className="form-card" onSubmit={saveCategory} onInvalid={event=>setLocalizedValidity(event,t)} onInput={clearLocalizedValidity} aria-busy={busy}>
      <ScrollReveal as="h2">{editingCategory?t("adminMenu.categoryEdit"):t("adminMenu.categoryAdd")}</ScrollReveal>
@@ -148,10 +166,24 @@ export default function AdminMenu({user}){
     <div className="admin-product-card__top"><div><ScrollReveal as="h3" dir="auto">{product.name}</ScrollReveal><p dir="auto">{product.category?.name||t("adminMenu.uncategorized")}</p></div><span className={product.available?"availability":"availability availability--unavailable"}>{product.available?t("adminMenu.available"):t("adminMenu.hidden")}</span></div>
     <p className="admin-product-card__details"><strong>{money(product.price)}</strong><span>{product.inventoryMode==="TRACK_STOCK"?t("adminMenu.stockValue",{count:formatNumber(product.stock)}):t("adminMenu.noStockLimit")}</span></p>
     <p className="admin-product-card__details"><span>{product.inventoryMode==="TRACK_STOCK"?t("adminMenu.trackStock"):t("adminMenu.alwaysAvailable")}</span>{product.inventoryMode==="TRACK_STOCK"&&<span className={product.availableStock===0?"availability availability--unavailable":"availability"}>{product.availableStock===0?t("products.outOfStock"):t("adminMenu.remainingStock",{count:formatNumber(product.availableStock)})}</span>}</p>
-    <div className="admin-product-card__actions"><button className="button button--outline button--compact" type="button" disabled={busy} onClick={()=>editProduct(product)}><Pencil size={15}/>{t("common.edit")}</button>
-    <button className="button button--quiet button--compact" type="button" disabled={busy} onClick={()=>toggleAvailability(product)}>{product.available?<><EyeOff size={15}/>{t("adminMenu.hide")}</>:<><Eye size={15}/>{t("adminMenu.makeAvailable")}</>}</button></div>
+    <div className="admin-product-card__actions"><Link className="button button--outline button--compact" to={`/admin/menu?tab=options&productId=${encodeURIComponent(product.id)}`}><Plus size={15}/>{t("adminMenu.manageSizes")}</Link><button className="button button--outline button--compact" type="button" disabled={busy} onClick={()=>editProduct(product)}><Pencil size={15}/>{t("common.edit")}</button>
+    <button className="button button--quiet button--compact" type="button" disabled={busy} onClick={()=>toggleAvailability(product)}>{product.available?<><EyeOff size={15}/>{t("adminMenu.hide")}</>:<><Eye size={15}/>{t("adminMenu.makeAvailable")}</>}</button>
+    <button className="button button--quiet button--compact button--danger" type="button" disabled={busy} onClick={()=>setDeleteTarget(product)}><Trash2 size={15}/>{t("common.delete")}</button></div>
    </article>)}</div>}
   </>}
   </div>
+  {deleteTarget&&<dialog ref={deleteDialogRef} className="product-delete-dialog" aria-labelledby="product-delete-title" aria-describedby="product-delete-description product-delete-history-note" onCancel={event=>{event.preventDefault();setDeleteTarget(null)}}>
+   <div className="product-delete-dialog__content">
+    <span className="product-delete-dialog__icon"><Trash2 size={22} aria-hidden="true"/></span>
+    <p className="product-delete-dialog__eyebrow">{t("adminMenu.deleteDialogEyebrow")}</p>
+    <h2 id="product-delete-title">{t("adminMenu.deleteDialogTitle")}</h2>
+    <p id="product-delete-description" className="product-delete-dialog__message">{t("adminMenu.deleteDialogMessage")}<strong dir="auto">{deleteTarget.name}</strong></p>
+    <div id="product-delete-history-note" className="product-delete-dialog__note"><AlertTriangle size={18} aria-hidden="true"/><p>{t("adminMenu.deleteDialogHistoryNote")}</p></div>
+    <div className="product-delete-dialog__actions">
+     <button className="button button--outline" type="button" disabled={busy} onClick={()=>setDeleteTarget(null)}>{t("common.cancel")}</button>
+     <button className="button product-delete-dialog__confirm" type="button" disabled={busy} onClick={()=>{const product=deleteTarget;setDeleteTarget(null);if(product)deleteProduct(product)}}><Trash2 size={16}/>{t("adminMenu.deleteDialogConfirm")}</button>
+    </div>
+   </div>
+  </dialog>}
  </section>;
 }

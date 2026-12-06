@@ -109,6 +109,7 @@ router.patch("/features/settings/:key",auth,roles("ADMIN"),wrap(async(req,res)=>
 const optionInput=z.object({
   nameEn:z.string().trim().min(1).max(120),
   nameAr:z.string().trim().min(1).max(120),
+  imageUrl:z.string().url().max(2048).nullable().optional(),
   price:z.number().finite().min(0).max(99999999.99),
   isDefault:z.boolean().default(false),
   active:z.boolean().default(true),

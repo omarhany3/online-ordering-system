@@ -31,7 +31,9 @@ if (!url) {
   const webhookTransactions = [];
   const users = [];
   const extraCategories = [];
+  const optionGroups = [];
   let originalAddonSettings, originalLoyaltySetting;
+  let originalVariantSetting;
   let category, zone;
   let alice, bob, admin;
   const api = request(app);
@@ -39,6 +41,7 @@ if (!url) {
   before(async () => {
     originalAddonSettings = await db.addonSettings.findUnique({where:{id:"global"}});
     originalLoyaltySetting = await db.featureSetting.findUnique({where:{key:"loyalty_points"}});
+    originalVariantSetting = await db.featureSetting.findUnique({where:{key:"product_variants"}});
     await db.addonSettings.deleteMany({where:{id:"global"}});
     for (const role of ["CUSTOMER", "CUSTOMER", "ADMIN"]) {
       users.push(await db.user.create({data:{
@@ -61,12 +64,20 @@ if (!url) {
         await db.order.deleteMany({where:{userId}});
         await db.user.deleteMany({where:{id:userId}});
       }
+      if (optionGroups.length) await db.productOptionGroup.deleteMany({where:{id:{in:optionGroups}}});
       if(originalLoyaltySetting){
         await db.featureSetting.update({where:{key:"loyalty_points"},data:{
           enabled:originalLoyaltySetting.enabled,config:originalLoyaltySetting.config,
         }});
       }else{
         await db.featureSetting.deleteMany({where:{key:"loyalty_points"}});
+      }
+      if(originalVariantSetting){
+        await db.featureSetting.update({where:{key:"product_variants"},data:{
+          enabled:originalVariantSetting.enabled,config:originalVariantSetting.config,
+        }});
+      }else{
+        await db.featureSetting.deleteMany({where:{key:"product_variants"}});
       }
       if (addons.length) await db.addon.deleteMany({where:{id:{in:addons}}});
       if (coupons.length) await db.coupon.deleteMany({where:{id:{in:coupons}}});
@@ -151,6 +162,8 @@ if (!url) {
     .set("Authorization", `Bearer ${sign(admin)}`);
   const setAddonFeatureEnabled = enabled => api.patch("/api/v1/addons/settings")
     .set("Authorization", `Bearer ${sign(admin)}`).send({enabled});
+  const setFeatureEnabled = (key,enabled) => api.patch(`/api/v1/features/settings/${key}`)
+    .set("Authorization",`Bearer ${sign(admin)}`).send({enabled});
   async function createCoupon({code=`TEST${randomUUID().replaceAll("-","").slice(0,12)}`,discountType="PERCENTAGE",discountValue=10,expiresAt=new Date(Date.now()+86400000),maxUses=null,active=true}={}) {
     const coupon=await db.coupon.create({data:{code:code.toUpperCase(),discountType,discountValue,expiresAt,maxUses,active}});
     coupons.push(coupon.id);
@@ -196,6 +209,61 @@ if (!url) {
       assert.equal(rejected.body.message,"Add-ons are currently unavailable.");
     } finally {
       await setAddonFeatureEnabled(true);
+    }
+  });
+
+  test("option images persist through management and product details",async()=>{
+    const p=await product(5);
+    try{
+      const enabled=await setFeatureEnabled("product_variants",true);
+      assert.equal(enabled.status,200,JSON.stringify(enabled.body));
+      const created=await api.post("/api/v1/options/groups")
+        .set("Authorization",`Bearer ${sign(admin)}`)
+        .send({
+          kind:"VARIANT",nameEn:"Size",nameAr:"الحجم",selectionType:"SINGLE",
+          scope:"SELECTED_PRODUCTS",required:true,minSelections:1,maxSelections:1,
+          displayOrder:0,active:true,productIds:[p.id],categoryIds:[],
+          options:[
+            {nameEn:"Single",nameAr:"مفرد",imageUrl:"https://images.example.test/sizes/single.jpg",price:0,displayOrder:0},
+            {nameEn:"Double",nameAr:"مزدوج",imageUrl:"https://images.example.test/sizes/double.jpg",price:50,displayOrder:1},
+            {nameEn:"Triple",nameAr:"ثلاثي",imageUrl:"https://images.example.test/sizes/triple.jpg",price:100,displayOrder:2},
+          ],
+        });
+      assert.equal(created.status,201,JSON.stringify(created.body));
+      const group=created.body.group;
+      optionGroups.push(group.id);
+      const details=await api.get(`/api/v1/products/${p.id}`);
+      const visibleGroup=details.body.product.optionGroups.find(item=>item.id===group.id);
+      assert.deepEqual(visibleGroup.options.map(option=>option.imageUrl),[
+        "https://images.example.test/sizes/single.jpg",
+        "https://images.example.test/sizes/double.jpg",
+        "https://images.example.test/sizes/triple.jpg",
+      ]);
+
+      const updated=await api.put(`/api/v1/options/groups/${group.id}`)
+        .set("Authorization",`Bearer ${sign(admin)}`)
+        .send({
+          kind:"VARIANT",nameEn:"Size",nameAr:"الحجم",selectionType:"SINGLE",
+          scope:"SELECTED_PRODUCTS",required:true,minSelections:1,maxSelections:1,
+          displayOrder:0,active:true,productIds:[p.id],categoryIds:[],
+          options:group.options.map(option=>({
+            nameEn:option.nameEn,nameAr:option.nameAr,
+            imageUrl:option.nameEn==="Double"?"https://images.example.test/sizes/double-updated.jpg":option.imageUrl,
+            price:Number(option.price),isDefault:option.isDefault,active:option.active,displayOrder:option.displayOrder,
+          })),
+        });
+      assert.equal(updated.status,200,JSON.stringify(updated.body));
+      const updatedDetails=await api.get(`/api/v1/products/${p.id}`);
+      const updatedGroup=updatedDetails.body.product.optionGroups.find(item=>item.id===group.id);
+      assert.equal(updatedGroup.options.find(option=>option.nameEn==="Double").imageUrl,"https://images.example.test/sizes/double-updated.jpg");
+    }finally{
+      if(originalVariantSetting){
+        await db.featureSetting.update({where:{key:"product_variants"},data:{
+          enabled:originalVariantSetting.enabled,config:originalVariantSetting.config,
+        }});
+      }else{
+        await db.featureSetting.deleteMany({where:{key:"product_variants"}});
+      }
     }
   });
 

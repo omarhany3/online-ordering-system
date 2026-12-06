@@ -1735,6 +1735,17 @@ img {
   font-size: 13px;
 }
 
+.error > p {
+  margin: 0;
+}
+
+.validation-error-list {
+  display: grid;
+  gap: 5px;
+  margin: 8px 0 0;
+  padding-inline-start: 20px;
+}
+
 .error a {
   font-weight: 700;
   text-decoration: underline;
@@ -2217,6 +2228,107 @@ img {
   gap: 5px;
   border-top: 1px solid var(--color-border);
   padding-top: 10px;
+}
+
+.product-delete-dialog {
+  width: min(440px, calc(100% - 32px));
+  max-width: none;
+  margin: auto;
+  border: 1px solid var(--color-border);
+  border-radius: 20px;
+  padding: 0;
+  background: var(--color-surface);
+  color: var(--color-ink);
+  box-shadow: 0 24px 80px rgb(23 23 23 / 24%);
+}
+
+.product-delete-dialog::backdrop {
+  background: rgb(23 23 23 / 54%);
+  backdrop-filter: blur(4px);
+}
+
+.product-delete-dialog__content {
+  padding: clamp(22px, 5vw, 32px);
+}
+
+.product-delete-dialog__icon {
+  display: grid;
+  width: 48px;
+  height: 48px;
+  place-items: center;
+  border-radius: 15px;
+  background: rgb(162 60 51 / 10%);
+  color: var(--color-danger);
+}
+
+.product-delete-dialog__eyebrow {
+  margin: 18px 0 4px;
+  color: var(--color-danger);
+  font-size: var(--type-caption);
+  font-weight: var(--weight-bold);
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+}
+
+.product-delete-dialog h2 {
+  margin: 0;
+  font-size: var(--type-heading-three);
+  line-height: var(--leading-heading);
+}
+
+.product-delete-dialog__message {
+  display: grid;
+  gap: 4px;
+  margin: 12px 0 0;
+  color: var(--color-muted);
+}
+
+.product-delete-dialog__message strong {
+  overflow-wrap: anywhere;
+  color: var(--color-ink);
+  font-size: var(--type-subtitle);
+}
+
+.product-delete-dialog__note {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-top: 18px;
+  border: 1px solid rgb(162 60 51 / 18%);
+  border-radius: var(--radius-md);
+  padding: 12px;
+  background: rgb(162 60 51 / 5%);
+  color: var(--color-danger);
+}
+
+.product-delete-dialog__note svg {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+
+.product-delete-dialog__note p {
+  margin: 0;
+  color: var(--color-muted);
+  font-size: var(--type-small);
+}
+
+.product-delete-dialog__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 24px;
+}
+
+.product-delete-dialog__confirm {
+  border-color: var(--color-danger);
+  background: var(--color-danger);
+  color: #fff;
+}
+
+.product-delete-dialog__confirm:hover {
+  border-color: #812d27;
+  background: #812d27;
 }
 
 .status-select {
@@ -3723,10 +3835,27 @@ html body .category-filters button.filter-chip:not(:disabled).is-pressed {
   margin: 0;
 }
 
+.feature-settings-layout {
+  display: grid;
+  gap: 14px;
+}
+
 .feature-switch-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
   gap: 14px;
+}
+
+.feature-switch-column {
+  display: grid;
+  min-width: 0;
+  align-content: start;
+  gap: 14px;
+}
+
+.feature-switch-wide {
+  min-width: 0;
 }
 
 .feature-setting-card,
@@ -3737,6 +3866,7 @@ html body .category-filters button.filter-chip:not(:disabled).is-pressed {
 
 .feature-setting-card {
   display: grid;
+  align-content: start;
   gap: 14px;
   padding: 18px;
   border: 1px solid var(--color-border);
@@ -3750,6 +3880,10 @@ html body .category-filters button.filter-chip:not(:disabled).is-pressed {
   align-items: flex-start;
   justify-content: space-between;
   gap: 14px;
+}
+
+.feature-setting-card__heading > div {
+  min-width: 0;
 }
 
 .feature-setting-card__heading h3,
@@ -3773,37 +3907,80 @@ html body .category-filters button.filter-chip:not(:disabled).is-pressed {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   width: 100%;
-  gap: 12px;
+  align-items: start;
+  gap: 14px;
 }
 
 .feature-config-grid > label:not(.feature-checkbox) {
   display: grid;
-  gap: 6px;
+  min-width: 0;
+  gap: 7px;
+  color: var(--color-ink);
+  font-size: var(--type-small);
+  font-weight: var(--weight-medium);
+  line-height: 1.4;
+}
+
+.feature-config-grid > label:not(.feature-checkbox) input,
+.feature-status-config__row input {
+  width: 100%;
+  min-width: 0;
+  min-height: 42px;
+  padding: 9px 11px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-ink);
+  font: inherit;
+  font-weight: var(--weight-regular);
+}
+
+.feature-config-grid > label:not(.feature-checkbox) input:focus,
+.feature-status-config__row input:focus {
+  border-color: var(--color-brand);
+  outline: 0;
+  box-shadow: 0 0 0 3px rgb(217 119 54 / 10%);
 }
 
 .feature-checkbox,
 .feature-assignment-list label,
 .feature-status-options label {
   display: flex;
+  min-width: 0;
   align-items: center;
   gap: 8px;
+  color: var(--color-ink);
+  font-size: var(--type-small);
+  line-height: 1.45;
 }
 
 .feature-checkbox input,
 .feature-assignment-list input,
 .feature-status-options input {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+  margin: 0;
   accent-color: var(--color-brand);
 }
 
 .feature-status-options,
 .feature-assignment-list {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px 18px;
   min-width: 0;
   padding: 12px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
+}
+
+.feature-status-options legend,
+.feature-assignment-list legend {
+  padding-inline: 5px;
+  color: var(--color-ink);
+  font-size: var(--type-small);
+  font-weight: var(--weight-semibold);
 }
 
 .feature-assignment-list {
@@ -3829,7 +4006,18 @@ html body .category-filters button.filter-chip:not(:disabled).is-pressed {
 
 .feature-status-config__row label {
   display: grid;
+  min-width: 0;
   gap: 5px;
+  color: var(--color-ink);
+  font-size: var(--type-small);
+  font-weight: var(--weight-medium);
+  line-height: 1.4;
+}
+
+.feature-status-config__row label.feature-checkbox {
+  display: flex;
+  align-self: center;
+  font-weight: var(--weight-regular);
 }
 
 .feature-group-form {
@@ -3837,8 +4025,46 @@ html body .category-filters button.filter-chip:not(:disabled).is-pressed {
   gap: 16px;
 }
 
+.feature-group-form .admin-form-grid {
+  margin-bottom: 0;
+}
+
+.feature-group-form .admin-form-grid > label {
+  margin: 0;
+  gap: 7px;
+}
+
+.feature-group-form .feature-checkbox {
+  display: flex;
+  margin: 0;
+  align-items: center;
+  flex-direction: row;
+  gap: 9px;
+  color: var(--color-ink);
+  font-size: var(--type-small);
+  font-weight: var(--weight-medium);
+}
+
+.feature-group-form .feature-checkbox input {
+  width: 16px;
+  min-width: 16px;
+  min-height: 16px;
+  height: 16px;
+  padding: 0;
+  flex: 0 0 auto;
+  margin: 0;
+  accent-color: var(--color-brand);
+}
+
 .feature-group-form > h3 {
   margin: 0;
+}
+
+.feature-group-help {
+  margin: -8px 0 0;
+  color: var(--color-muted);
+  font-size: var(--type-small);
+  line-height: var(--leading-body);
 }
 
 .feature-option-editor {
@@ -3856,7 +4082,7 @@ html body .category-filters button.filter-chip:not(:disabled).is-pressed {
 
 .feature-option-row {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr)) auto auto;
+  grid-template-columns: repeat(4, minmax(0, 1fr)) auto auto auto;
   align-items: end;
   gap: 10px;
 }
@@ -3864,6 +4090,11 @@ html body .category-filters button.filter-chip:not(:disabled).is-pressed {
 .feature-option-row label:not(.feature-checkbox) {
   display: grid;
   gap: 5px;
+}
+
+.feature-option-row label small {
+  color: var(--color-muted);
+  font-size: var(--type-caption);
 }
 
 .feature-option-summary {
@@ -3879,6 +4110,22 @@ html body .category-filters button.filter-chip:not(:disabled).is-pressed {
   gap: 12px;
 }
 
+.feature-option-summary li > span {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+}
+
+.feature-option-summary__image {
+  width: 36px;
+  height: 36px;
+  flex: 0 0 auto;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-soft);
+  object-fit: cover;
+}
+
 @media (max-width: 760px) {
   .feature-switch-grid,
   .feature-config-grid {
@@ -3886,7 +4133,12 @@ html body .category-filters button.filter-chip:not(:disabled).is-pressed {
   }
 
   .feature-status-config__row {
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .feature-status-config__row > strong,
+  .feature-status-config__row > .feature-checkbox {
+    grid-column: 1 / -1;
   }
 
   .feature-option-row {

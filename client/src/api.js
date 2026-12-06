@@ -61,7 +61,11 @@ async function performApi(path,options){
    throw Error("Your session expired. Please sign in again.");
   }
  }
- if(!response.ok)throw Error(data.message||"Request failed");
+ if(!response.ok){
+  const error=Error(data.message||"Request failed");
+  if(Array.isArray(data.errors))error.validationErrors=data.errors;
+  throw error;
+ }
  return data;
 }
 
