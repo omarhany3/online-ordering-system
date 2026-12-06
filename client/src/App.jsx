@@ -33,8 +33,12 @@ export default function App(){
  const nav=useNavigate();
  useEffect(()=>{
   let active=true;
-  api("/features/public").then(data=>{if(active)setFeatureSettings(data.features)}).catch(error=>{if(active){setFeatureSettings([]);setNotice({message:error.message})}});
-  return()=>{active=false};
+  const loadFeatures=()=>api("/features/public")
+   .then(data=>{if(active)setFeatureSettings(data.features)})
+   .catch(error=>{if(active){setFeatureSettings([]);setNotice({message:error.message})}});
+  loadFeatures();
+  window.addEventListener("forkflame:features-updated",loadFeatures);
+  return()=>{active=false;window.removeEventListener("forkflame:features-updated",loadFeatures)};
  },[]);
  const featureEnabled=key=>featureSettings.some(feature=>feature.key===key&&feature.enabled);
  const favoritesFeature=featureSettings.find(feature=>feature.key==="favorites"&&feature.enabled);
