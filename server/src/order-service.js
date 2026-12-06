@@ -66,6 +66,12 @@ const transitions = {
   DELIVERED: [],
   CANCELLED: [],
 };
+const staffTransitions = {
+  ...transitions,
+  CONFIRMED: ["PREPARING", "READY", "OUT_FOR_DELIVERY", "DELIVERED", "CANCELLED"],
+  PREPARING: ["READY", "OUT_FOR_DELIVERY", "DELIVERED"],
+  READY: ["OUT_FOR_DELIVERY", "DELIVERED"],
+};
 const statusInput = z.object({
   status:z.enum(["CONFIRMED", "PREPARING", "READY", "OUT_FOR_DELIVERY", "DELIVERED", "CANCELLED"]),
 });
@@ -643,7 +649,10 @@ async function updateOrderStatus(tx,actor,id,status){
       throw new OrderError(403, "Forbidden");
     }
     if (status === "CANCELLED" && current.status === status) return {order:current};
-    if (!transitions[current.status].includes(status)) throw new OrderError(409, "Invalid order status transition");
+    const allowedTransitions = ["ADMIN", "STAFF"].includes(actor.role)
+      ? staffTransitions[current.status]
+      : transitions[current.status];
+    if (!allowedTransitions.includes(status)) throw new OrderError(409, "Invalid order status transition");
 
     if(status==="CANCELLED"&&current.paymentMethod==="CARD"){
       const payment=await tx.payment.findUnique({where:{orderId:id},select:{status:true,paymobOrderId:true}});
@@ -725,17 +734,21 @@ async function updateOrderStatus(tx,actor,id,status){
     }
 
     const claimed = await tx.order.updateMany({where:{id, status:current.status}, data:{status}});
-    const order = await tx.order.findUniqueOrThrow({
-      where:{id},
-      include:{statusHistory:{select:{status:true,createdAt:true},orderBy:{createdAt:"asc"}}},
-    });
     if (!claimed.count) {
+      const order = await tx.order.findUniqueOrThrow({
+        where:{id},
+        include:{statusHistory:{select:{status:true,createdAt:true},orderBy:{createdAt:"asc"}}},
+      });
       if (status === "CANCELLED" && order.status === status) return {order};
       throw new OrderError(409, "Order status changed. Refresh and try again.");
     }
     const actorId=actor.sub||actor.id||null;
     await tx.orderStatusHistory.create({
       data:{orderId:id,status,actorId,actorRole:actor.role||null},
+    });
+    const order = await tx.order.findUniqueOrThrow({
+      where:{id},
+      include:{statusHistory:{select:{status:true,createdAt:true},orderBy:{createdAt:"asc"}}},
     });
 
     if (confirmingPendingOrder) {

@@ -834,6 +834,20 @@ img {
   white-space: nowrap;
 }
 
+.product-card__rating {
+  display: flex;
+  margin: 5px 0 0;
+  align-items: center;
+  gap: 5px;
+  color: var(--color-brand-dark);
+  font-size: 11px;
+  line-height: 1.3;
+}
+
+.product-card__rating strong {
+  font-weight: 700;
+}
+
 .product-card__availability {
   display: inline-flex;
   flex: none;
@@ -2937,6 +2951,10 @@ img {
     max-width: none;
   }
 
+  .search-field input {
+    font-size: 16px;
+  }
+
   .menu-view-filter {
     align-self: flex-end;
   }
@@ -3909,6 +3927,13 @@ html body .category-filters button.filter-chip:not(:disabled).is-pressed {
   width: 100%;
   align-items: start;
   gap: 14px;
+}
+
+.feature-review-eligibility {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--color-muted);
+  font-size: var(--type-small);
 }
 
 .feature-config-grid > label:not(.feature-checkbox) {
