@@ -30,6 +30,7 @@ export default function AdminFeatures({user}){
   try{
    const{feature:updated}=await api(`/features/settings/${feature.key}`,{method:"PATCH",body:JSON.stringify(changes)});
    setFeatures(current=>current.map(item=>item.key===updated.key?updated:item));
+   window.dispatchEvent(new Event("forkflame:features-updated"));
    setNotice("featureSaved");
   }catch(e){setError(e.message)}
   finally{setBusy(false)}
