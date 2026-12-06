@@ -1,12 +1,12 @@
 import {useCallback,useEffect,useState} from "react";
 import {useTranslation} from "react-i18next";
 import {Eye,EyeOff,Pencil,Plus,Trash2} from "lucide-react";
-import {api,money} from "./api";
+import {api,formatNumber,money} from "./api";
 import ScrollReveal from "./ScrollReveal";
 import AdminExtras from "./AdminExtras";
 import {clearLocalizedValidity,localizeApiError,setLocalizedValidity} from "./translationUtils";
 
-const emptyAddon={name:"",description:"",price:"",imageUrl:"",availableForAll:true,productIds:[]};
+const emptyAddon={name:"",description:"",price:"",imageUrl:"",availableForAll:true,productIds:[],inventoryMode:"ALWAYS_AVAILABLE",stock:"0"};
 
 export default function AdminAddons({user}){
  const{t}=useTranslation();
@@ -41,6 +41,8 @@ export default function AdminAddons({user}){
    price:Number(form.price),
    availableForAll:form.availableForAll,
    productIds:form.availableForAll?[]:form.productIds,
+   inventoryMode:form.inventoryMode,
+   stock:form.inventoryMode==="TRACK_STOCK"?Number(form.stock):0,
   };
   if(form.imageUrl.trim())data.imageUrl=form.imageUrl.trim();
   else if(editingId)data.imageUrl=null;
@@ -86,6 +88,8 @@ export default function AdminAddons({user}){
    imageUrl:addon.imageUrl||"",
    availableForAll:addon.availableForAll,
    productIds:addon.productAssignments.map(assignment=>assignment.productId),
+   inventoryMode:addon.inventoryMode,
+   stock:String(addon.stock),
   });
   window.scrollTo({top:0,behavior:"smooth"});
  }
@@ -117,6 +121,8 @@ export default function AdminAddons({user}){
      <label>{t("addons.descriptionLabel")}<textarea maxLength={2000} value={form.description} onChange={event=>setForm(current=>({...current,description:event.target.value}))}/></label>
      <label>{t("addons.additionalPrice")}<input required type="number" min="0" max="99999999.99" step="0.01" value={form.price} onChange={event=>setForm(current=>({...current,price:event.target.value}))}/></label>
      <label>{t("addons.imageUrl")}<input type="url" maxLength={2048} value={form.imageUrl} onChange={event=>setForm(current=>({...current,imageUrl:event.target.value}))}/></label>
+     <label>{t("addons.inventoryMode")}<select value={form.inventoryMode} onChange={event=>setForm(current=>({...current,inventoryMode:event.target.value,stock:event.target.value==="ALWAYS_AVAILABLE"?"0":current.stock}))}><option value="ALWAYS_AVAILABLE">{t("addons.unlimitedStock")}</option><option value="TRACK_STOCK">{t("addons.trackStock")}</option></select></label>
+     {form.inventoryMode==="TRACK_STOCK"&&<label>{t("addons.stock")}<input required type="number" min="0" max="2147483647" step="1" value={form.stock} onChange={event=>setForm(current=>({...current,stock:event.target.value}))}/></label>}
      <fieldset className="addon-scope-options">
       <legend>{t("addons.availability")}</legend>
       <label><input type="radio" name="addon-scope" checked={form.availableForAll} onChange={()=>setForm(current=>({...current,availableForAll:true,productIds:[]}))}/>{t("addons.availableForAll")}</label>
@@ -138,6 +144,7 @@ export default function AdminAddons({user}){
       <div className="addon-admin-card__header"><div><h2 dir="auto">{addon.name}</h2><p>{t("addons.additionalPrice")}: {money(addon.price)}</p></div><span className={addon.active?"availability":"availability availability--unavailable"}>{t(addon.active?"addons.active":"addons.inactive")}</span></div>
       {addon.description&&<p className="addon-admin-card__description" dir="auto">{addon.description}</p>}
       <p className="addon-admin-card__scope">{addon.availableForAll?t("addons.availableForAll"):t("addons.assignedProducts",{products:addon.productAssignments.map(assignment=>assignment.product.name).join(", ")})}</p>
+      <p className="addon-admin-card__scope">{addon.inventoryMode==="TRACK_STOCK"?t("addons.stockValue",{count:formatNumber(addon.stock)}):t("addons.unlimitedStock")}</p>
       <div className="addon-admin-card__actions"><button className="button button--outline button--compact" type="button" disabled={busy} onClick={()=>editAddon(addon)}><Pencil size={15}/>{t("common.edit")}</button>
        <button className="button button--quiet button--compact" type="button" disabled={busy} onClick={()=>toggleActive(addon)}>{addon.active?<><EyeOff size={15}/>{t("addons.disable")}</>:<><Eye size={15}/>{t("addons.enable")}</>}</button>
        <button className="button button--quiet button--compact button--danger" type="button" disabled={busy} onClick={()=>removeAddon(addon)}><Trash2 size={15}/>{t("common.delete")}</button>

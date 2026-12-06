@@ -51,6 +51,7 @@ const apiErrorKeys={
  "Add-ons are currently unavailable.":"errors.addonsDisabled",
  "A selected add-on is no longer available.":"errors.addonUnavailable",
  "A selected add-on is not available for this product.":"errors.addonNotAssigned",
+ "An add-on has insufficient stock. Review your basket and try again.":"errors.addonInsufficientStock",
  "An add-on can only be selected once per product.":"errors.duplicateAddons",
  "Extras are currently unavailable.":"errors.extrasDisabled",
  "A selected Extra is no longer available.":"errors.extraUnavailable",

@@ -251,10 +251,29 @@ test("administrator can create one add-on assigned to multiple products",async()
   assert.equal(response.status,201,JSON.stringify(response.body));
   assert.equal(createCount,1);
   assert.equal(createdData.productAssignments.create.length,2);
+   assert.equal(createdData.inventoryMode,"ALWAYS_AVAILABLE");
+   assert.equal(createdData.stock,0);
   assert.equal(response.body.addon.id,addonId);
   assert.equal(response.body.addon.productAssignments.length,2);
  }finally{db.$transaction=original}
 });
+ test("add-on stock requires tracked inventory and a nonnegative integer",async()=>{
+  const original=db.$transaction;
+  let transactionCount=0;
+  db.$transaction=async()=>{transactionCount++;throw new Error("Invalid stock input must not reach the database")};
+  try{
+   const base={name:"Limited cheese",price:25,availableForAll:true,productIds:[]};
+   for(const stock of [-1,1.5]){
+    const response=await request(app).post("/api/v1/addons").set("Authorization",bearer("ADMIN"))
+     .send({...base,inventoryMode:"TRACK_STOCK",stock});
+    assert.equal(response.status,400);
+   }
+   const unlimited=await request(app).post("/api/v1/addons").set("Authorization",bearer("ADMIN"))
+    .send({...base,inventoryMode:"ALWAYS_AVAILABLE",stock:1});
+   assert.equal(unlimited.status,400);
+   assert.equal(transactionCount,0);
+  }finally{db.$transaction=original}
+ });
 test("administrator can create an Extra assigned to multiple products",async()=>{
  const productIds=["3b1f3297-f2d5-4c62-9aa4-b781c064ed42","d0c125c3-85b5-48ac-bbad-dce5e88f98de"];
  const extraId="4d439f50-3a4c-4c3b-9bb4-2b9ec173dca1";

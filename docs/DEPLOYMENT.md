@@ -32,6 +32,11 @@ and deployment branch before publishing source changes.
   `server/prisma/migrations/20261206180100_separate_extras`. Apply it only after
   verifying a current backup and testing the migration and Extras checkout on a
   dedicated local database.
+- Add-on stock adds the forward-only migration
+  `server/prisma/migrations/20261206190000_addon_inventory`. Existing Add-ons
+  default to unlimited stock, and historical snapshot quantities are backfilled
+  from their order-item quantities. Back up the target database and test this
+  migration with pending and confirmed Add-on orders before deployment.
 - `server/.env` currently points to a non-loopback, non-test database. Do not
   run migrations or database tests with that URL; explicitly override both
   `TEST_DATABASE_URL` and `DATABASE_URL` with the dedicated local test URL.

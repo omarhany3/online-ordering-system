@@ -191,6 +191,8 @@ model Addon {
   imageUrl           String?
   availableForAll    Boolean          @default(true)
   active             Boolean          @default(true)
+  inventoryMode      InventoryMode    @default(ALWAYS_AVAILABLE)
+  stock              Int              @default(0)
   productAssignments ProductAddon[]
   orderItemAddons    OrderItemAddon[]
   createdAt          DateTime         @default(now())
@@ -400,16 +402,19 @@ model OrderItem {
 }
 
 model OrderItemAddon {
-  id          String    @id @default(uuid())
-  orderItemId String
-  addonId     String?
-  name        String
-  price       Decimal   @db.Decimal(10, 2)
-  orderItem   OrderItem @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
-  addon       Addon?    @relation(fields: [addonId], references: [id], onDelete: SetNull)
+  id            String    @id @default(uuid())
+  orderItemId   String
+  addonId       String?
+  name          String
+  price         Decimal   @db.Decimal(10, 2)
+  quantity      Int       @default(1)
+  stockDeducted Boolean   @default(false)
+  orderItem     OrderItem @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
+  addon         Addon?    @relation(fields: [addonId], references: [id], onDelete: SetNull)
 
   @@index([orderItemId])
   @@index([addonId])
+  @@index([addonId, stockDeducted])
 }
 
 model OrderItemOptionSnapshot {
