@@ -169,6 +169,25 @@ async function addAvailableStock(products, includeReservations=false){
   return {...product,stock:availableStock,availableStock};
  });
 }
+async function addReviewSummaries(products){
+ if(!products.length)return products;
+ const feature=await db.featureSetting.findUnique({
+ where:{key:"customer_reviews"},
+ select:{enabled:true},
+ });
+ if(!feature?.enabled)return products.map(product=>({...product,reviewCount:0,averageRating:null}));
+ const summaries=await db.productReview.groupBy({
+ by:["productId"],
+ where:{productId:{in:products.map(product=>product.id)},status:"PUBLISHED"},
+ _avg:{rating:true},
+ _count:{_all:true},
+ });
+ const byProduct=new Map(summaries.map(summary=>[summary.productId,{
+ reviewCount:summary._count._all,
+ averageRating:summary._avg.rating===null?null:Number(summary._avg.rating),
+ }]));
+ return products.map(product=>({...product,...(byProduct.get(product.id)||{reviewCount:0,averageRating:null})}));
+}
 app.get("/api/v1/products",wrap(async(req,res)=>{
  const {page,limit,search,categoryId,sortBy}=productListQuery.parse(req.query);
  const where={available:true,...(categoryId?{categoryId}:{}),...(search?{name:{contains:search,mode:"insensitive"}}:{})};
@@ -229,7 +248,8 @@ app.get("/api/v1/products",wrap(async(req,res)=>{
   (group.scope==="SELECTED_PRODUCTS"&&group.productAssignments.some(assignment=>assignment.productId===product.id))||
   (group.scope==="SELECTED_CATEGORIES"&&group.categoryAssignments.some(assignment=>assignment.categoryId===product.categoryId))
  );
- res.json({items:await addAvailableStock(items.map(item=>({...item,hasConfigurableOptions:hasOptions(item)}))),pagination:{page,limit,total,pages:Math.ceil(total/limit)}});
+ const itemsWithReviews=await addReviewSummaries(items);
+ res.json({items:await addAvailableStock(itemsWithReviews.map(item=>({...item,hasConfigurableOptions:hasOptions(item)}))),pagination:{page,limit,total,pages:Math.ceil(total/limit)}});
 }));
 app.get("/api/v1/products/all",auth,roles("ADMIN","STAFF"),wrap(async(req,res)=>{
  const products=await db.product.findMany({include:{category:true}});
@@ -297,6 +317,7 @@ app.get("/api/v1/products/:id",wrap(async(req,res)=>{
  const product=await db.product.findFirst({where:{id,available:true},include:{category:true}});
  if(!product)return res.status(404).json({message:"Product not found"});
  const [productWithStock]=await addAvailableStock([product]);
+ const [productWithReviews]=await addReviewSummaries([productWithStock]);
  const addons=await getApplicableAddons(id);
  const extras=await getApplicableExtras(product);
  const features=await db.featureSetting.findMany({
@@ -314,7 +335,7 @@ app.get("/api/v1/products/:id",wrap(async(req,res)=>{
   orderBy:[{displayOrder:"asc"},{createdAt:"asc"}],
  }):[];
  const customizationFeature=features.find(feature=>feature.key==="meal_customization");
- res.json({product:{...productWithStock,addons,extras,optionGroups},features:{
+ res.json({product:{...productWithReviews,addons,extras,optionGroups},features:{
   productVariants:features.some(feature=>feature.key==="product_variants"&&feature.enabled),
   mealCustomization:customizationFeature?.enabled?customizationFeature.config:{},
  }});

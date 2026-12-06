@@ -35,6 +35,7 @@ if (!url) {
   const optionGroups = [];
   let originalAddonSettings, originalExtraSettings, originalLoyaltySetting;
   let originalVariantSetting;
+  let originalReviewSetting;
   let category, zone;
   let alice, bob, admin;
   const api = request(app);
@@ -44,6 +45,7 @@ if (!url) {
     originalExtraSettings = await db.extraSettings.findUnique({where:{id:"global"}});
     originalLoyaltySetting = await db.featureSetting.findUnique({where:{key:"loyalty_points"}});
     originalVariantSetting = await db.featureSetting.findUnique({where:{key:"product_variants"}});
+    originalReviewSetting = await db.featureSetting.findUnique({where:{key:"customer_reviews"}});
     await db.addonSettings.deleteMany({where:{id:"global"}});
     await db.extraSettings.deleteMany({where:{id:"global"}});
     for (const role of ["CUSTOMER", "CUSTOMER", "ADMIN"]) {
@@ -81,6 +83,19 @@ if (!url) {
         }});
       }else{
         await db.featureSetting.deleteMany({where:{key:"product_variants"}});
+      }
+      if(originalReviewSetting){
+        await db.featureSetting.upsert({
+          where:{key:"customer_reviews"},
+          create:originalReviewSetting,
+          update:{
+            enabled:originalReviewSetting.enabled,titleEn:originalReviewSetting.titleEn,
+            titleAr:originalReviewSetting.titleAr,descriptionEn:originalReviewSetting.descriptionEn,
+            descriptionAr:originalReviewSetting.descriptionAr,config:originalReviewSetting.config,
+          },
+        });
+      }else{
+        await db.featureSetting.deleteMany({where:{key:"customer_reviews"}});
       }
       if (addons.length) await db.addon.deleteMany({where:{id:{in:addons}}});
       if (extras.length) await db.extra.deleteMany({where:{id:{in:extras}}});
@@ -203,6 +218,38 @@ if (!url) {
     assert.equal(response.status, 201, JSON.stringify(response.body));
     return response.body.order;
   }
+
+  test("admins can deliver confirmed orders directly and published reviews appear in product results", async()=>{
+    const enabled=await setFeatureEnabled("customer_reviews",true);
+    assert.equal(enabled.status,200,JSON.stringify(enabled.body));
+    const p=await product(5,randomUUID(),true,"ALWAYS_AVAILABLE","100.15",`Review test ${run}`);
+    const order=await place(p);
+    const reviewInput={orderId:order.id,productId:p.id,rating:5,comment:"Fresh and delicious"};
+    const early=await api.post("/api/v1/reviews").set("Authorization",`Bearer ${sign(alice)}`).send(reviewInput);
+    assert.equal(early.status,409);
+    assert.equal((await change(admin,order.id,"DELIVERED")).status,409);
+    assert.equal((await change(admin,order.id,"CONFIRMED")).status,200);
+    const delivered=await change(admin,order.id,"DELIVERED");
+    assert.equal(delivered.status,200,JSON.stringify(delivered.body));
+    assert.deepEqual(delivered.body.order.statusHistory.map(item=>item.status),["PENDING","CONFIRMED","DELIVERED"]);
+
+    const submitted=await api.post("/api/v1/reviews")
+      .set("Authorization",`Bearer ${sign(alice)}`).send(reviewInput);
+    assert.equal(submitted.status,201,JSON.stringify(submitted.body));
+    assert.equal(submitted.body.review.status,"PENDING");
+    assert.equal((await api.get(`/api/v1/reviews/products/${p.id}`)).body.items.length,0);
+    const published=await api.patch(`/api/v1/reviews/${submitted.body.review.id}`)
+      .set("Authorization",`Bearer ${sign(admin)}`).send({status:"PUBLISHED"});
+    assert.equal(published.status,200,JSON.stringify(published.body));
+
+    const details=await api.get(`/api/v1/products/${p.id}`);
+    assert.equal(details.body.product.reviewCount,1);
+    assert.equal(details.body.product.averageRating,5);
+    const listing=await api.get(`/api/v1/products?search=${encodeURIComponent(p.name)}&limit=50`);
+    const listedProduct=listing.body.items.find(item=>item.id===p.id);
+    assert.equal(listedProduct.reviewCount,1);
+    assert.equal(listedProduct.averageRating,5);
+  });
 
   test("add-ons are hidden and rejected until administrators enable the feature", async()=>{
     const manager=await api.get("/api/v1/addons/all").set("Authorization",`Bearer ${sign(admin)}`);

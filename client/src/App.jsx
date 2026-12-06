@@ -7,7 +7,7 @@ import{api,user,save,clear,formatNumber,money,token}from"./api";
 import{cartItemTotal,cartLineKey,cartOrderItems,mergeCartItem}from"./cart-utils";
 import ScrollReveal from"./ScrollReveal";
 import{localizeApiError,localizeNotification,localizedStatus,setLocalizedValidity,clearLocalizedValidity}from"./translationUtils";
-const nextOrderStatuses={PENDING:["CONFIRMED","CANCELLED"],CONFIRMED:["PREPARING","CANCELLED"],PREPARING:["READY"],READY:["OUT_FOR_DELIVERY","DELIVERED"],OUT_FOR_DELIVERY:["DELIVERED"],DELIVERED:[],CANCELLED:[]};
+const nextOrderStatuses={PENDING:["CONFIRMED","CANCELLED"],CONFIRMED:["PREPARING","READY","OUT_FOR_DELIVERY","DELIVERED","CANCELLED"],PREPARING:["READY","OUT_FOR_DELIVERY","DELIVERED"],READY:["OUT_FOR_DELIVERY","DELIVERED"],OUT_FOR_DELIVERY:["DELIVERED"],DELIVERED:[],CANCELLED:[]};
 const productOrderLimit=product=>product.inventoryMode==="TRACK_STOCK"?Math.min(30,Number(product.availableStock??product.stock??0)):30;
 const productCanBeOrdered=product=>product.inventoryMode==="ALWAYS_AVAILABLE"||Number(product.availableStock??product.stock??0)>0;
 const loadAdminMenu=()=>import("./AdminMenu");
@@ -145,7 +145,7 @@ export default function App(){
    <Routes key={location.key}>
     <Route path="/" element={<Home add={addToCart} favoriteIds={favoriteIds} toggleFavorite={favoritesFeature?.config.showOnCards?toggleFavorite:null}/>}/>
     <Route path="/menu" element={<Menu add={addToCart} favoriteIds={favoriteIds} toggleFavorite={favoritesFeature?.config.showOnCards?toggleFavorite:null}/>}/>
-    <Route path="/products/:id" element={<ProductDetails add={addToCart} favoriteIds={favoriteIds} toggleFavorite={favoritesFeature?.config.showOnDetails?toggleFavorite:null}/>}/>
+    <Route path="/products/:id" element={<ProductDetails add={addToCart} favoriteIds={favoriteIds} toggleFavorite={favoritesFeature?.config.showOnDetails?toggleFavorite:null} reviewsEnabled={featureEnabled("customer_reviews")}/>}/>
     <Route path="/contact" element={<Contact/>}/>
     <Route path="/cart" element={<Cart cart={cart} setCart={setCart} u={u}/>}/>
     <Route path="/checkout" element={<Checkout cart={cart} setCart={setCart} featureSettings={featureSettings}/>}/>
@@ -242,6 +242,7 @@ const Card=memo(function Card({p,add,favorite=false,toggleFavorite,revealDelay=0
   <div className="product-card__body">
     <div className="product-card__meta"><p className="product-card__category" dir="auto">{p.category?.name||t("products.fromKitchen")}</p><span className={available?"product-card__availability":"product-card__availability product-card__availability--unavailable"}>{available?t("products.available"):t("products.outOfStock")}</span></div>
     <h3><Link to={`/products/${p.id}`} dir="auto">{p.name}</Link></h3>
+    {!!p.reviewCount&&<p className="product-card__rating" aria-label={p.averageRating===null?t("features.reviewCount",{count:formatNumber(p.reviewCount)}):t("features.averageRatingSummary",{rating:formatNumber(Number(p.averageRating).toFixed(1)),count:formatNumber(p.reviewCount)})}>{p.averageRating!==null&&<><Star size={14} fill="currentColor"/><strong>{formatNumber(Number(p.averageRating).toFixed(1))}</strong></>}<span>{t("features.reviewCountShort",{count:formatNumber(p.reviewCount)})}</span></p>}
     <p className="product-card__description" dir="auto">{p.description||t("products.fallbackDescription")}</p>
     <div className="product-card__footer"><strong dir="auto">{money(p.price)}</strong>{add&&(p.hasConfigurableOptions&&available?<Link className="button button--primary button--compact" to={`/products/${p.id}`}>{t("products.customize")}</Link>:<button className="button button--primary button--compact" aria-label={`${t("products.addToCart")}: ${p.name}`} disabled={!available} onClick={()=>add(p)}>{available?<><Plus size={16}/>{t("products.add")}</>:t("products.outOfStock")}</button>)}</div>
   </div>
@@ -351,7 +352,7 @@ function Contact(){
   </div>
  </section>
 }
-function ProductDetails({add,favoriteIds,toggleFavorite}){
+function ProductDetails({add,favoriteIds,toggleFavorite,reviewsEnabled}){
  const{t,i18n}=useTranslation();
  const{id}=useParams(),[product,setProduct]=useState(null),[error,setError]=useState(""),[reviewError,setReviewError]=useState(""),[reviews,setReviews]=useState([]),[loading,setLoading]=useState(true),[selectedAddonIds,setSelectedAddonIds]=useState([]),[selectedExtraIds,setSelectedExtraIds]=useState([]),[selectedOptionIds,setSelectedOptionIds]=useState([]),[customizationNotes,setCustomizationNotes]=useState("");
  useEffect(()=>{let active=true;setLoading(true);setError("");api(`/products/${id}`).then(data=>{if(active){setProduct(data.product);setSelectedAddonIds([]);setSelectedExtraIds([]);setSelectedOptionIds((data.product.optionGroups||[]).flatMap(group=>group.options.filter(option=>option.isDefault).map(option=>option.id)));setCustomizationNotes("")}}).catch(e=>{if(active)setError(e.message)}).finally(()=>{if(active)setLoading(false)});return()=>{active=false}},[id]);
@@ -429,10 +430,10 @@ function ProductDetails({add,favoriteIds,toggleFavorite}){
    {!requiredOptionsSelected&&<p className="summary-note" role="status">{t("features.requiredOptionsMissing")}</p>}
    <p className={productCanBeOrdered(product)?"availability":"availability availability--unavailable"}>{productCanBeOrdered(product)?t("products.available"):t("products.unavailable")}</p><button className="button button--primary" disabled={!productCanBeOrdered(product)||!requiredOptionsSelected} onClick={()=>add(product,selectedAddons,selectedOptions,customizationNotes,selectedExtras)}><Plus size={17}/>{productCanBeOrdered(product)?t("products.addToCart"):t("products.outOfStock")}</button></div>
  </section>
- {!!reviews.length||reviewError?<section className="section product-reviews"><div className="section-heading"><div><p className="eyebrow">{t("features.customerReviews")}</p><h2>{t("features.reviewCount",{count:formatNumber(reviews.length)})}</h2></div>{averageRating>0&&<strong className="product-reviews__average"><Star size={17} fill="currentColor"/>{averageRating.toFixed(1)}</strong>}</div>
+ {(reviewsEnabled||reviews.length>0||reviewError)&&<section className="section product-reviews"><div className="section-heading"><div><p className="eyebrow">{t("features.customerReviews")}</p><h2>{t("features.reviewCount",{count:formatNumber(reviews.length)})}</h2></div>{averageRating>0&&<strong className="product-reviews__average"><Star size={17} fill="currentColor"/>{formatNumber(Number(averageRating.toFixed(1)))}</strong>}</div>
    {reviewError&&<p className="error" role="alert">{localizeApiError(reviewError,t)}</p>}
-   <div className="product-reviews__list">{reviews.map(review=><article className="product-review-card" key={review.id}><div><strong dir="auto">{review.user.name}</strong>{review.rating!==null&&<span className="product-review-card__rating"><Star size={14} fill="currentColor"/>{formatNumber(review.rating)}</span>}</div>{review.comment&&<p dir="auto">{review.comment}</p>}{review.adminResponse&&<p className="product-review-card__response" dir="auto"><strong>{t("features.adminResponse")}:</strong> {review.adminResponse}</p>}</article>)}</div>
- </section>:null}
+ {reviews.length?<div className="product-reviews__list">{reviews.map(review=><article className="product-review-card" key={review.id}><div><strong dir="auto">{review.user.name}</strong>{review.rating!==null&&<span className="product-review-card__rating"><Star size={14} fill="currentColor"/>{formatNumber(review.rating)}</span>}</div>{review.comment&&<p dir="auto">{review.comment}</p>}{review.adminResponse&&<p className="product-review-card__response" dir="auto"><strong>{t("features.adminResponse")}:</strong> {review.adminResponse}</p>}</article>)}</div>:!reviewError&&<p className="empty-inline">{t("features.noProductReviews")}</p>}
+ </section>}
  </>
 }
 function Cart({cart,setCart,u}){
