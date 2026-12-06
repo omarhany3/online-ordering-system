@@ -48,7 +48,61 @@ app.post("/api/v1/auth/refresh",wrap(async(req,res)=>{
  res.json(rotated);
 }));
 app.post("/api/v1/auth/logout",wrap(async(req,res)=>{if(req.body.refreshToken)await db.refreshToken.updateMany({where:{tokenHash:hash(req.body.refreshToken),revokedAt:null},data:{revokedAt:new Date()}});res.json({message:"Logged out"})}));
-app.get("/api/v1/auth/me",auth,wrap(async(req,res)=>{const user=await db.user.findUnique({where:{id:req.user.sub},select:{id:true,name:true,email:true,role:true}});res.json({user})}));
+const accountSelect={id:true,name:true,email:true,role:true,phone:true};
+const accountProfileInput=z.object({
+ name:z.string().trim().min(2).max(100),
+ email:z.string().trim().max(254).email(),
+ phone:z.string().trim().max(40).nullable().optional(),
+ currentPassword:z.string().min(1).max(200).optional(),
+}).strict();
+const accountPasswordInput=z.object({
+ currentPassword:z.string().min(1).max(200),
+ newPassword:z.string().min(8).max(200),
+}).strict();
+app.get("/api/v1/auth/me",auth,wrap(async(req,res)=>{
+ const user=await db.user.findUnique({where:{id:req.user.sub},select:accountSelect});
+ res.json({user});
+}));
+app.patch("/api/v1/auth/profile",auth,wrap(async(req,res)=>{
+ const data=accountProfileInput.parse(req.body);
+ const current=await db.user.findUnique({where:{id:req.user.sub},select:{email:true,passwordHash:true}});
+ if(!current)return res.status(404).json({message:"Record not found"});
+ const email=data.email.toLowerCase();
+ if(email!==current.email&&(!data.currentPassword||!await bcrypt.compare(data.currentPassword,current.passwordHash))){
+  return res.status(403).json({message:"Current password is incorrect."});
+ }
+ const user=await db.user.update({
+  where:{id:req.user.sub},
+  data:{
+   name:data.name,
+   email,
+   ...(data.phone===undefined?{}:{phone:data.phone||null}),
+  },
+  select:accountSelect,
+ });
+ res.json({user});
+}));
+app.patch("/api/v1/auth/password",auth,wrap(async(req,res)=>{
+ const data=accountPasswordInput.parse(req.body);
+ const current=await db.user.findUnique({where:{id:req.user.sub},select:{id:true,passwordHash:true}});
+ if(!current||!await bcrypt.compare(data.currentPassword,current.passwordHash)){
+  return res.status(403).json({message:"Current password is incorrect."});
+ }
+ const passwordHash=await bcrypt.hash(data.newPassword,12);
+ const session=await db.$transaction(async tx=>{
+  const user=await tx.user.update({
+   where:{id:req.user.sub},
+   data:{passwordHash},
+   select:accountSelect,
+  });
+  const now=new Date();
+  await tx.refreshToken.updateMany({where:{userId:user.id,revokedAt:null},data:{revokedAt:now}});
+  const accessToken=sign(user),refreshToken=refresh(user);
+  await tx.refreshToken.create({data:{tokenHash:hash(refreshToken),userId:user.id,expiresAt:new Date(Date.now()+604800000)}});
+  return {user,accessToken,refreshToken};
+ });
+ res.json(session);
+}));
 app.get("/api/v1/categories",wrap(async(req,res)=>res.json({categories:await db.category.findMany({orderBy:{name:"asc"}})})));
 app.post("/api/v1/categories",auth,roles("ADMIN"),wrap(async(req,res)=>{const d=z.object({name:z.string().trim().min(2).max(120),slug:z.string().trim().max(120).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)}).strict().parse(req.body);res.status(201).json({category:await db.category.create({data:d})})}));
 const categoryId = z.string().uuid();

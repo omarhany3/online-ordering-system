@@ -3,6 +3,7 @@ const apiErrorKeys={
  "Request failed":"errors.requestFailed",
  "Your session expired. Please sign in again.":"errors.sessionExpired",
  "Email or password is incorrect":"authentication.invalidCredentials",
+ "Current password is incorrect.":"errors.currentPasswordInvalid",
  "Authentication required":"errors.authenticationRequired",
  "Invalid authorization header":"errors.invalidAuthorization",
  "Invalid or expired token":"errors.invalidToken",
