@@ -732,6 +732,7 @@ function Orders({cart,setCart,featureSettings}){
     <div className="order-list">{orders.map(order=><article className="order-card" key={order.id}>
       <div className="order-card__header"><div><p className="eyebrow">{t("orders.orderLabel")}</p><h2 dir="ltr">{order.orderNumber}</h2></div><StatusBadge status={order.status}/></div>
       <p className="order-card__items" dir="auto">{order.items.map(item=>t("orders.quantityName",{quantity:formatNumber(item.quantity),name:item.product.name})).join(", ")}</p>
+      {order.status==="CONFIRMED"&&<p className="summary-note">{t("orders.cancellationClosed")}</p>}
       {order.paymentMethod==="CARD"&&order.payment&&<p className="summary-note" role={order.payment.status==="PENDING"?"status":undefined}>{t("orders.paymentStatus")}: {t(`orders.paymentStatuses.${order.payment.status}`)}</p>}
       {trackingFeature&&<OrderTimeline order={order} feature={trackingFeature} locale={i18n.resolvedLanguage}/>}
       <div className="order-card__meta"><strong dir="auto">{money(order.total)}</strong><details><summary>{t("orders.details")}</summary>
@@ -753,7 +754,7 @@ function Orders({cart,setCart,featureSettings}){
         const review=reviews.find(entry=>entry.orderId===order.id&&entry.productId===item.productId);
         return <OrderReviewForm key={`${order.id}-${item.productId}`} orderId={order.id} product={item.product} feature={reviewFeature} review={review} onSubmitted={reviewSubmitted} onDeleted={reviewDeleted}/>;
       })}</div>}
-      {["PENDING","CONFIRMED"].includes(order.status)&&<button type="button" className="button button--outline button--compact order-cancel" aria-busy={busy===order.id} disabled={Boolean(busy)} onClick={()=>cancel(order)}>{busy===order.id?t("orders.cancelling"):t("orders.cancelOrder")}</button>}
+      {order.status==="PENDING"&&<button type="button" className="button button--outline button--compact order-cancel" aria-busy={busy===order.id} disabled={Boolean(busy)} onClick={()=>cancel(order)}>{busy===order.id?t("orders.cancelling"):t("orders.cancelOrder")}</button>}
     </article>)}</div>
   </section>
 }
@@ -769,7 +770,7 @@ function OrderReviewForm({orderId,product,feature,review,onSubmitted,onDeleted})
     ...(config.allowRatings?{rating}:{}),
     ...(config.allowComments?{comment}:{}),
    })});
-   onSubmitted(saved);setDone(review?"reviewSaved":"reviewSubmitted");
+   onSubmitted(saved);setDone(review?(config.requireApproval?"reviewSavedPending":"reviewSaved"):(config.requireApproval?"reviewSubmittedPending":"reviewSubmitted"));
   }catch(e){setError(localizeApiError(e,t))}
   finally{setBusy(false)}
  }
@@ -791,7 +792,14 @@ function OrderReviewForm({orderId,product,feature,review,onSubmitted,onDeleted})
  return <form className="order-review-form" onSubmit={submit}>
   <h3>{t("features.reviewProduct",{name:product.name})}</h3>
   {review&&<p>{t(`features.reviewStatus.${review.status}`)}</p>}
-  {config.allowRatings&&<label>{t("features.rating")}<select value={rating} onChange={event=>setRating(Number(event.target.value))}>{[5,4,3,2,1].map(value=><option value={value} key={value}>{t("features.stars",{count:formatNumber(value)})}</option>)}</select></label>}
+  {config.allowRatings&&<fieldset className="review-rating">
+   <legend>{t("features.rating")}</legend>
+   <div className="review-rating__stars" dir="ltr">{[1,2,3,4,5].map(value=><label className={`review-rating__option${rating>=value?" is-active":""}`} key={value}>
+    <input type="radio" name={`review-${orderId}-${product.id}`} value={value} checked={rating===value} aria-label={t("features.stars",{count:formatNumber(value)})} onChange={()=>setRating(value)}/>
+    <Star size={25} fill={rating>=value?"currentColor":"none"} aria-hidden="true"/>
+   </label>)}</div>
+   <p className="review-rating__value" aria-live="polite">{t("features.stars",{count:formatNumber(rating)})}</p>
+  </fieldset>}
   {config.allowComments&&<label>{t("features.reviewComment")}<textarea minLength={config.minimumCommentLength} maxLength={config.maximumCommentLength} value={comment} onChange={event=>setComment(event.target.value)}/></label>}
   {error&&<p className="error" role="alert">{error}</p>}
   <div className="form-actions"><button className="button button--outline button--compact" disabled={busy}>{busy?t("features.submittingReview"):t(review?"features.saveReview":"features.submitReview")}</button>{review&&config.allowDelete&&<button type="button" className="button button--quiet button--compact" disabled={busy} onClick={removeReview}>{t("features.deleteReview")}</button>}</div>

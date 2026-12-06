@@ -1,7 +1,7 @@
 import{useCallback,useEffect,useState}from"react";
 import{Link}from"react-router-dom";
 import{useTranslation}from"react-i18next";
-import{Check,Eye,EyeOff}from"lucide-react";
+import{Check,Eye,EyeOff,Star}from"lucide-react";
 import{api,formatNumber}from"./api";
 import ScrollReveal from"./ScrollReveal";
 import{localizeApiError}from"./translationUtils";
@@ -85,10 +85,10 @@ export default function AdminFeatures({user}){
    </section>
 
    <section className="feature-settings-section">
-    <div className="section-heading"><div><p className="eyebrow">{t("features.reviewsEyebrow")}</p><h2>{t("features.reviewsTitle")}</h2></div></div>
+    <div className="section-heading"><div><p className="eyebrow">{t("features.reviewsEyebrow")}</p><h2>{t("features.reviewsTitle")}</h2><p className="feature-reviews-help">{t("features.reviewsHelp")}</p></div></div>
     {!reviews.length?<p className="empty-inline">{t("features.noReviews")}</p>:<div className="feature-review-list">{reviews.map(review=><article className="dashboard-panel" key={review.id}>
      <div className="dashboard-panel__heading"><div><h3 dir="auto">{review.product.name}</h3><p>{review.user.name} · {review.order.orderNumber}</p></div><span className={`availability${review.status==="PUBLISHED"?"":" availability--unavailable"}`}>{t(`features.reviewStatus.${review.status}`)}</span></div>
-     <p>{review.rating?`${formatNumber(review.rating)} ${t("features.stars",{count:formatNumber(review.rating)})}`:t("features.noRating")}</p>
+     {review.rating?<p className="feature-review-rating"><span className="feature-review-rating__stars" aria-hidden="true">{Array.from({length:5},(_,index)=><Star key={index} size={15} fill={index<review.rating?"currentColor":"none"}/>)}</span><span>{formatNumber(review.rating)} {t("features.stars",{count:formatNumber(review.rating)})}</span></p>:<p>{t("features.noRating")}</p>}
      {review.comment&&<p dir="auto">{review.comment}</p>}
      {review.adminResponse&&<p dir="auto">{t("features.adminResponse")}: {review.adminResponse}</p>}
      <label>{t("features.adminResponse")}<textarea maxLength="2000" value={reviewResponses[review.id]??review.adminResponse??""} onChange={event=>setReviewResponses(current=>({...current,[review.id]:event.target.value}))}/></label>

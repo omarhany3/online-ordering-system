@@ -46,6 +46,7 @@ const apiErrorKeys={
  "Order not found":"errors.orderNotFound",
  "Invalid order status transition":"errors.invalidStatusTransition",
  "Order status changed. Refresh and try again.":"errors.orderChanged",
+ "Orders can only be cancelled before the restaurant confirms them.":"errors.orderCancellationClosed",
  "Combine duplicate products into one cart line":"errors.duplicateProducts",
  "Combine identical product and add-on selections into one cart line":"errors.duplicateProducts",
  "Add-ons are currently unavailable.":"errors.addonsDisabled",
