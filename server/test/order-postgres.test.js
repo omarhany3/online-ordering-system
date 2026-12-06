@@ -901,7 +901,12 @@ if (!url) {
     const p = await product(2), {id} = await place(p);
     assert.equal((await change(bob, id)).status, 403);
     assert.equal((await change(alice, id, "CONFIRMED")).status, 403);
-    assert.equal(await stock(p), 2);
+    assert.equal((await change(admin,id,"CONFIRMED")).status,200);
+    const afterConfirmation=await change(alice,id);
+    assert.equal(afterConfirmation.status,409);
+    assert.equal(afterConfirmation.body.message,"Orders can only be cancelled before the restaurant confirms them.");
+    assert.equal((await db.order.findUniqueOrThrow({where:{id}})).status,"CONFIRMED");
+    assert.equal(await stock(p),1);
   });
 
   test("only pending and confirmed orders are cancellable", async () => {
@@ -991,7 +996,7 @@ if (!url) {
     const p = await product(2), {id, orderNumber} = await place(p, 2);
     assert.equal((await change(admin, id, "CONFIRMED")).status, 200);
     assert.equal(await stock(p), 0);
-    const responses = await Promise.all([change(alice, id), change(admin, id)]);
+    const responses = await Promise.all([change(admin, id), change(admin, id)]);
     assert.deepEqual(responses.map(r => r.status), [200, 200]);
     assert.equal(await stock(p), 2);
     assert.equal(await db.notification.count({where:{userId:alice.id, message:`Order ${orderNumber} is now cancelled`}}), 1);

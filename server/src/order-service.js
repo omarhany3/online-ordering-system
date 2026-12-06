@@ -649,6 +649,9 @@ async function updateOrderStatus(tx,actor,id,status){
       throw new OrderError(403, "Forbidden");
     }
     if (status === "CANCELLED" && current.status === status) return {order:current};
+    if(actor.role==="CUSTOMER"&&current.status!=="PENDING"){
+      throw new OrderError(409,"Orders can only be cancelled before the restaurant confirms them.");
+    }
     const allowedTransitions = ["ADMIN", "STAFF"].includes(actor.role)
       ? staffTransitions[current.status]
       : transitions[current.status];
