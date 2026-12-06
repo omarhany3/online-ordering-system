@@ -887,7 +887,7 @@ function OrderReviewForm({orderId,product,feature,review,onSubmitted,onDeleted})
  </form>
 }
 function Manage({u}){
- const{t}=useTranslation();
+ const{t,i18n}=useTranslation();
  const[orders,setOrders]=useState([]),[error,setError]=useState(""),[loading,setLoading]=useState(true),[busy,setBusy]=useState(null);
  useEffect(()=>{
   if(!["ADMIN","STAFF"].includes(u?.role)){setLoading(false);return}
