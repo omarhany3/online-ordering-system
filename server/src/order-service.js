@@ -16,20 +16,24 @@ const itemInput = z.object({
     productId: z.string().uuid().transform(id => id.toLowerCase()),
     quantity: z.number().int().min(1).max(30),
     addonIds: z.array(z.string().uuid().transform(id => id.toLowerCase())).max(20).default([]).transform(ids => ids.sort()),
+    extraIds: z.array(z.string().uuid().transform(id => id.toLowerCase())).max(20).default([]).transform(ids => ids.sort()),
     optionIds: z.array(z.string().uuid().transform(id => id.toLowerCase())).max(40).default([]).transform(ids => ids.sort()),
     customizationNotes:z.string().trim().max(1000).optional(),
   }).strict().superRefine((item, context) => {
     if (new Set(item.addonIds).size !== item.addonIds.length) {
       context.addIssue({code:"custom",path:["addonIds"],message:"An add-on can only be selected once per product."});
     }
+    if (new Set(item.extraIds).size !== item.extraIds.length) {
+      context.addIssue({code:"custom",path:["extraIds"],message:"An Extra can only be selected once per product."});
+    }
     if (new Set(item.optionIds).size !== item.optionIds.length) {
       context.addIssue({code:"custom",path:["optionIds"],message:"A product option can only be selected once."});
     }
   });
-const lineKey = item => `${item.productId}:${item.addonIds.join(",")}:${item.optionIds.join(",")}:${item.customizationNotes||""}`;
+const lineKey = item => `${item.productId}:${item.addonIds.join(",")}:${item.extraIds.join(",")}:${item.optionIds.join(",")}:${item.customizationNotes||""}`;
 const itemsInput = z.array(itemInput).min(1).max(100).refine(
   items => new Set(items.map(lineKey)).size === items.length,
-  "Combine identical product and add-on selections into one cart line",
+  "Combine identical product and additional-item selections into one cart line",
 );
 const couponCodeInput = z.string().trim().max(32).transform(code => code.toUpperCase()).optional();
 const quoteInput = z.object({
@@ -67,7 +71,8 @@ const statusInput = z.object({
 });
 const transaction = fn => db.$transaction(fn, {isolationLevel:"ReadCommitted"});
 const byProduct = (a, b) => a.productId.localeCompare(b.productId) ||
-  a.addonIds.join(",").localeCompare(b.addonIds.join(","));
+  a.addonIds.join(",").localeCompare(b.addonIds.join(",")) ||
+  a.extraIds.join(",").localeCompare(b.extraIds.join(","));
 function requestedQuantities(items) {
   const quantities = new Map();
   for (const item of items) quantities.set(item.productId, (quantities.get(item.productId) ?? 0) + item.quantity);
@@ -107,6 +112,61 @@ async function selectedAddons(tx, items) {
     result.set(lineKey(item), addonsForLine);
   }
   return result;
+}
+async function selectedExtras(tx,items,productsById,lockRows=false){
+ const extraIds=[...new Set(items.flatMap(item=>item.extraIds))].sort();
+ if(!extraIds.length)return new Map(items.map(item=>[lineKey(item),[]]));
+ const settings=await tx.extraSettings.findUnique({where:{id:"global"},select:{enabled:true}});
+ if(!settings?.enabled)throw new OrderError(409,"Extras are currently unavailable.");
+ const productIds=[...new Set(items.map(item=>item.productId))];
+ if(productIds.some(id=>!productsById.has(id)))throw new OrderError(404,"Product not found");
+ if(lockRows){
+  await tx.$queryRaw`
+   SELECT "id" FROM "Extra"
+   WHERE "id" IN (${Prisma.join(extraIds)})
+   ORDER BY "id"
+   FOR UPDATE
+  `;
+ }
+ const extras=await tx.extra.findMany({where:{id:{in:extraIds}}});
+ const extraById=new Map(extras.map(extra=>[extra.id,extra]));
+ if(extras.length!==extraIds.length||extras.some(extra=>!extra.active||!extra.available)){
+  throw new OrderError(409,"A selected Extra is no longer available.");
+ }
+ const [productAssignments,categoryAssignments]=await Promise.all([
+  tx.extraProduct.findMany({where:{extraId:{in:extraIds},productId:{in:productIds}},select:{extraId:true,productId:true}}),
+  tx.extraCategory.findMany({where:{extraId:{in:extraIds},categoryId:{in:[...new Set([...productsById.values()].map(product=>product.categoryId))]}},select:{extraId:true,categoryId:true}}),
+ ]);
+ const assignedProducts=new Set(productAssignments.map(item=>`${item.extraId}:${item.productId}`));
+ const assignedCategories=new Set(categoryAssignments.map(item=>`${item.extraId}:${item.categoryId}`));
+ for(const item of items){
+  const product=productsById.get(item.productId);
+  for(const id of item.extraIds){
+   const extra=extraById.get(id);
+   const assigned=extra.scope==="ALL_PRODUCTS"||
+    (extra.scope==="SELECTED_PRODUCTS"&&assignedProducts.has(`${id}:${item.productId}`))||
+    (extra.scope==="SELECTED_CATEGORIES"&&assignedCategories.has(`${id}:${product.categoryId}`));
+   if(!assigned)throw new OrderError(409,"A selected Extra is not available for this product.");
+  }
+ }
+ const trackedIds=extras.filter(extra=>extra.inventoryMode==="TRACK_STOCK").map(extra=>extra.id);
+ const reservations=trackedIds.length?await tx.orderItemExtraSnapshot.groupBy({
+  by:["extraId"],
+  where:{extraId:{in:trackedIds},stockDeducted:false,orderItem:{order:{status:"PENDING"}}},
+  _sum:{quantity:true},
+ }):[];
+ const reservedByExtra=new Map(reservations.map(item=>[item.extraId,item._sum.quantity??0]));
+ const requestedByExtra=new Map();
+ for(const item of items)for(const id of item.extraIds){
+  requestedByExtra.set(id,(requestedByExtra.get(id)||0)+item.quantity);
+ }
+ for(const [id,quantity]of requestedByExtra){
+  const extra=extraById.get(id);
+  if(extra.inventoryMode==="TRACK_STOCK"&&extra.stock-(reservedByExtra.get(id)??0)<quantity){
+   throw new OrderError(409,"An Extra has insufficient stock. Review your basket and try again.");
+  }
+ }
+ return new Map(items.map(item=>[lineKey(item),item.extraIds.map(id=>extraById.get(id))]));
 }
 async function selectedOptions(tx, items, productsById) {
   const optionIds = [...new Set(items.flatMap(item => item.optionIds))];
@@ -188,15 +248,20 @@ async function selectedOptions(tx, items, productsById) {
   }
   return chosenByLine;
 }
-function pricedLine(item, product, addons, options) {
+function pricedLine(item, product, addons, extras, options) {
   const addonTotal = addons.reduce((sum, addon) => sum.plus(addon.price), new Prisma.Decimal(0));
+  const extraTotal = extras.reduce((sum, extra) => sum.plus(extra.price), new Prisma.Decimal(0));
   const optionTotal = options.reduce((sum, option) => sum.plus(option.price), new Prisma.Decimal(0));
-  const {addonIds,optionIds,...orderItem}=item;
+  const {addonIds,extraIds,optionIds,...orderItem}=item;
   return {
     ...orderItem,
     unitPrice:product.price,
-    lineTotal:product.price.plus(addonTotal).plus(optionTotal).times(item.quantity),
+    lineTotal:product.price.plus(addonTotal).plus(extraTotal).plus(optionTotal).times(item.quantity),
     addons:{create:addons.map(addon => ({addonId:addon.id,name:addon.name,price:addon.price}))},
+    extraSnapshots:{create:extras.map(extra=>({
+      extraId:extra.id,nameEn:extra.nameEn,nameAr:extra.nameAr,
+      price:extra.price,quantity:item.quantity,
+    }))},
     optionSnapshots:{create:options.map(option=>({
       optionId:option.id,
       kind:option.group.kind,
@@ -293,6 +358,7 @@ function quote(input,userId=null) {
     });
     const productById = new Map(products.map(product=>[product.id,product]));
     const addonsByLine = await selectedAddons(tx, data.items);
+    const extrasByLine = await selectedExtras(tx,data.items,productById);
     const optionsByLine = await selectedOptions(tx,data.items,productById);
     const quantities = requestedQuantities(data.items);
     const trackedIds = products.filter(product=>product.inventoryMode==="TRACK_STOCK").map(product=>product.id);
@@ -316,7 +382,7 @@ function quote(input,userId=null) {
       }
     }
     const lines = data.items.sort(byProduct).map(item =>
-      pricedLine(item, productById.get(item.productId), addonsByLine.get(lineKey(item)),optionsByLine.get(lineKey(item))));
+      pricedLine(item,productById.get(item.productId),addonsByLine.get(lineKey(item)),extrasByLine.get(lineKey(item)),optionsByLine.get(lineKey(item))));
     const subtotal = lines.reduce((sum,line)=>sum.plus(line.lineTotal),new Prisma.Decimal(0));
     const pricing = await getOrderPricing(tx,subtotal,data.deliveryZoneId,data.couponCode,false,userId,data.loyaltyPoints);
     return {
@@ -360,9 +426,10 @@ function checkout(userId, input) {
       }
       productsById.set(id, product);
     }
+    const extrasByLine=await selectedExtras(tx,data.items,productsById,true);
     const optionsByLine=await selectedOptions(tx,data.items,productsById);
     const lines = data.items.sort(byProduct).map(item =>
-      pricedLine(item, productsById.get(item.productId), addonsByLine.get(lineKey(item)),optionsByLine.get(lineKey(item))));
+      pricedLine(item,productsById.get(item.productId),addonsByLine.get(lineKey(item)),extrasByLine.get(lineKey(item)),optionsByLine.get(lineKey(item))));
     const subtotal = lines.reduce((sum, line) => sum.plus(line.lineTotal), new Prisma.Decimal(0));
     const pricing = await getOrderPricing(tx,subtotal,data.deliveryZoneId,data.couponCode,true,userId,data.loyaltyPoints);
     const orderNumber = `FO-${randomUUID()}`;
@@ -377,7 +444,7 @@ function checkout(userId, input) {
         items:{create:lines},
         payment:{create:{method:data.paymentMethod, amount:pricing.total}},
       },
-      include:{items:{include:{product:true,addons:true,optionSnapshots:true}}, payment:true, address:true, deliveryZone:true},
+      include:{items:{include:{product:true,addons:true,extraSnapshots:true,optionSnapshots:true}}, payment:true, address:true, deliveryZone:true},
     });
     await tx.orderStatusHistory.create({data:{orderId:order.id,status:"PENDING",actorId:userId,actorRole:"CUSTOMER"}});
     if (pricing.coupon) {
@@ -565,6 +632,12 @@ async function updateOrderStatus(tx,actor,id,status){
     const confirmationItems = confirmingPendingOrder
       ? await tx.orderItem.findMany({where:{orderId:id}, select:{id:true, productId:true, quantity:true, stockDeducted:true}})
       : [];
+    const confirmationExtras = confirmingPendingOrder
+      ? await tx.orderItemExtraSnapshot.findMany({
+        where:{orderItem:{orderId:id},extraId:{not:null},stockDeducted:false},
+        include:{extra:{select:{id:true,inventoryMode:true,stock:true}}},
+      })
+      : [];
     const lockedProducts = new Map();
     for (const item of confirmationItems.sort(byProduct)) {
       const [product] = await lockProduct(tx, item.productId);
@@ -576,6 +649,19 @@ async function updateOrderStatus(tx,actor,id,status){
       }
       if (product.inventoryMode === "TRACK_STOCK" && product.stock < await pendingQuantity(tx, item.productId)) {
         throw new OrderError(409, "Insufficient stock. Review your basket and try again.");
+      }
+    }
+    const trackedExtras=[...new Map(confirmationExtras
+      .filter(snapshot=>snapshot.extra?.inventoryMode==="TRACK_STOCK")
+      .map(snapshot=>[snapshot.extra.id,snapshot.extra])).values()].sort((a,b)=>a.id.localeCompare(b.id));
+    for(const extra of trackedExtras){
+      await tx.$queryRaw`SELECT "id" FROM "Extra" WHERE "id" = ${extra.id} FOR UPDATE`;
+      const reserved=await tx.orderItemExtraSnapshot.aggregate({
+        where:{extraId:extra.id,stockDeducted:false,orderItem:{order:{status:"PENDING"}}},
+        _sum:{quantity:true},
+      });
+      if(extra.stock<(reserved._sum.quantity??0)){
+        throw new OrderError(409,"An Extra has insufficient stock. Review pending orders and try again.");
       }
     }
 
@@ -601,6 +687,12 @@ async function updateOrderStatus(tx,actor,id,status){
           await tx.orderItem.update({where:{id:item.id}, data:{stockDeducted:true}});
         }
       }
+      for(const snapshot of confirmationExtras){
+        if(snapshot.extra?.inventoryMode==="TRACK_STOCK"){
+          await tx.extra.update({where:{id:snapshot.extra.id},data:{stock:{decrement:snapshot.quantity}}});
+          await tx.orderItemExtraSnapshot.update({where:{id:snapshot.id},data:{stockDeducted:true}});
+        }
+      }
     }
 
     if (status === "CANCELLED") {
@@ -609,6 +701,18 @@ async function updateOrderStatus(tx,actor,id,status){
       for (const {productId, quantity} of items.sort(byProduct)) {
         await lockProduct(tx, productId);
         await tx.product.update({where:{id:productId}, data:{stock:{increment:quantity}}});
+      }
+      const extraSnapshots=await tx.orderItemExtraSnapshot.findMany({
+        where:{stockDeducted:true,orderItem:{orderId:id},extraId:{not:null}},
+        select:{id:true,extraId:true,quantity:true},
+      });
+      const extraIds=[...new Set(extraSnapshots.map(snapshot=>snapshot.extraId))].sort();
+      for(const extraId of extraIds){
+        await tx.$queryRaw`SELECT "id" FROM "Extra" WHERE "id" = ${extraId} FOR UPDATE`;
+      }
+      for(const snapshot of extraSnapshots){
+        await tx.extra.update({where:{id:snapshot.extraId},data:{stock:{increment:snapshot.quantity}}});
+        await tx.orderItemExtraSnapshot.update({where:{id:snapshot.id},data:{stockDeducted:false}});
       }
       if (order.couponId && !order.couponUsageReleased) {
         const released = await tx.order.updateMany({

@@ -2,6 +2,22 @@ generator client {
   provider = "prisma-client-js"
 }
 
+model OrderItemExtraSnapshot {
+  id            String    @id @default(uuid())
+  orderItemId   String
+  extraId       String?
+  nameEn        String
+  nameAr        String
+  price         Decimal   @db.Decimal(10, 2)
+  quantity      Int
+  stockDeducted Boolean   @default(false)
+  orderItem     OrderItem @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
+  extra         Extra?    @relation(fields: [extraId], references: [id], onDelete: SetNull)
+
+  @@index([orderItemId])
+  @@index([extraId])
+}
+
 datasource db {
   provider = "postgresql"
   url      = env("DATABASE_URL")
@@ -51,6 +67,12 @@ enum OptionGroupKind {
 }
 
 enum OptionGroupScope {
+  ALL_PRODUCTS
+  SELECTED_PRODUCTS
+  SELECTED_CATEGORIES
+}
+
+enum ExtraScope {
   ALL_PRODUCTS
   SELECTED_PRODUCTS
   SELECTED_CATEGORIES
@@ -135,6 +157,7 @@ model Category {
   slug                   String                @unique
   products               Product[]
   optionGroupAssignments OptionGroupCategory[]
+  extraAssignments      ExtraCategory[]
 }
 
 model Product {
@@ -150,6 +173,7 @@ model Product {
   category               Category             @relation(fields: [categoryId], references: [id])
   orderItems             OrderItem[]
   addonAssignments       ProductAddon[]
+  extraAssignments       ExtraProduct[]
   optionGroupAssignments OptionGroupProduct[]
   favorites              Favorite[]
   reviews                ProductReview[]
@@ -179,6 +203,58 @@ model AddonSettings {
   id        String   @id @default("global")
   enabled   Boolean  @default(false)
   updatedAt DateTime @updatedAt
+}
+
+model ExtraSettings {
+  id        String   @id @default("global")
+  enabled   Boolean  @default(false)
+  updatedAt DateTime @updatedAt
+}
+
+model Extra {
+  id                 String          @id @default(uuid())
+  nameEn             String
+  nameAr             String
+  descriptionEn      String?
+  descriptionAr      String?
+  categoryNameEn     String          @default("Other")
+  categoryNameAr     String          @default("أخرى")
+  price              Decimal         @db.Decimal(10, 2)
+  imageUrl           String?
+  scope              ExtraScope      @default(ALL_PRODUCTS)
+  active             Boolean         @default(true)
+  available          Boolean         @default(true)
+  inventoryMode      InventoryMode   @default(ALWAYS_AVAILABLE)
+  stock              Int             @default(0)
+  displayOrder       Int             @default(0)
+  productAssignments ExtraProduct[]
+  categoryAssignments ExtraCategory[]
+  orderItemSnapshots OrderItemExtraSnapshot[]
+  createdAt          DateTime        @default(now())
+  updatedAt          DateTime        @updatedAt
+
+  @@index([scope, active, available, displayOrder])
+  @@index([categoryNameEn, displayOrder])
+}
+
+model ExtraProduct {
+  extraId   String
+  productId String
+  extra     Extra   @relation(fields: [extraId], references: [id], onDelete: Cascade)
+  product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@id([extraId, productId])
+  @@index([productId])
+}
+
+model ExtraCategory {
+  extraId    String
+  categoryId String
+  extra      Extra    @relation(fields: [extraId], references: [id], onDelete: Cascade)
+  category   Category @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+
+  @@id([extraId, categoryId])
+  @@index([categoryId])
 }
 
 model FeatureSetting {
@@ -318,6 +394,7 @@ model OrderItem {
   order              Order                     @relation(fields: [orderId], references: [id], onDelete: Cascade)
   product            Product                   @relation(fields: [productId], references: [id])
   addons             OrderItemAddon[]
+  extraSnapshots     OrderItemExtraSnapshot[]
   optionSnapshots    OrderItemOptionSnapshot[]
   customizationNotes String?                   @db.Text
 }

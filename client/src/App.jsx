@@ -97,12 +97,12 @@ export default function App(){
   return()=>document.removeEventListener("pointerdown",closeOnOutsideClick);
  },[languageOpen]);
  useEffect(()=>{if(!token())return;const socket=io(import.meta.env.VITE_SOCKET_URL||"http://localhost:5000",{auth:{token:token()}});socket.on("notification",n=>setNotice({message:n.message}));socket.on("order:update",n=>{setNotice({message:n.message});window.dispatchEvent(new CustomEvent("order:update",{detail:n}))});return()=>socket.disconnect()},[u]);
- const addToCart=useCallback((product,selectedAddons=[],selectedOptions=[],customizationNotes="")=>{
+ const addToCart=useCallback((product,selectedAddons=[],selectedOptions=[],customizationNotes="",selectedExtras=[])=>{
   const current=cartRef.current;
   const currentQuantity=current.filter(item=>item.id===product.id).reduce((sum,item)=>sum+item.quantity,0);
   const maxQuantity=productOrderLimit(product);
   if(currentQuantity>=maxQuantity){setNotice({key:maxQuantity>=30?"cart.maxQuantity":"cart.stockLimit"});return}
-  const next=mergeCartItem(current,product,selectedAddons,selectedOptions,customizationNotes);
+  const next=mergeCartItem(current,product,selectedAddons,selectedOptions,customizationNotes,1,selectedExtras);
   cartRef.current=next;
   setCart(next);
  },[]);
@@ -353,18 +353,20 @@ function Contact(){
 }
 function ProductDetails({add,favoriteIds,toggleFavorite}){
  const{t,i18n}=useTranslation();
- const{id}=useParams(),[product,setProduct]=useState(null),[error,setError]=useState(""),[reviewError,setReviewError]=useState(""),[reviews,setReviews]=useState([]),[loading,setLoading]=useState(true),[selectedAddonIds,setSelectedAddonIds]=useState([]),[selectedOptionIds,setSelectedOptionIds]=useState([]),[customizationNotes,setCustomizationNotes]=useState("");
- useEffect(()=>{let active=true;setLoading(true);setError("");api(`/products/${id}`).then(data=>{if(active){setProduct(data.product);setSelectedAddonIds([]);setSelectedOptionIds((data.product.optionGroups||[]).flatMap(group=>group.options.filter(option=>option.isDefault).map(option=>option.id)));setCustomizationNotes("")}}).catch(e=>{if(active)setError(e.message)}).finally(()=>{if(active)setLoading(false)});return()=>{active=false}},[id]);
+ const{id}=useParams(),[product,setProduct]=useState(null),[error,setError]=useState(""),[reviewError,setReviewError]=useState(""),[reviews,setReviews]=useState([]),[loading,setLoading]=useState(true),[selectedAddonIds,setSelectedAddonIds]=useState([]),[selectedExtraIds,setSelectedExtraIds]=useState([]),[selectedOptionIds,setSelectedOptionIds]=useState([]),[customizationNotes,setCustomizationNotes]=useState("");
+ useEffect(()=>{let active=true;setLoading(true);setError("");api(`/products/${id}`).then(data=>{if(active){setProduct(data.product);setSelectedAddonIds([]);setSelectedExtraIds([]);setSelectedOptionIds((data.product.optionGroups||[]).flatMap(group=>group.options.filter(option=>option.isDefault).map(option=>option.id)));setCustomizationNotes("")}}).catch(e=>{if(active)setError(e.message)}).finally(()=>{if(active)setLoading(false)});return()=>{active=false}},[id]);
  useEffect(()=>{let active=true;setReviews([]);setReviewError("");api(`/reviews/products/${id}`).then(data=>{if(active)setReviews(data.items)}).catch(e=>{if(active)setReviewError(e.message)});return()=>{active=false}},[id]);
  if(loading)return <section className="section page-section"><p className="status-message" role="status">{t("products.loading")}</p></section>;
  if(error)return <section className="section page-section"><p className="error" role="alert">{t("products.loadError",{error:localizeApiError(error,t)})}</p><Link className="text-link" to="/menu">{t("products.backToMenu")} <ArrowLeft className="directional-icon" size={16}/></Link></section>;
  const availableAddons=product.addons||[];
  const selectedAddons=availableAddons.filter(addon=>selectedAddonIds.includes(addon.id));
+ const availableExtras=product.extras||[];
+ const selectedExtras=availableExtras.filter(extra=>selectedExtraIds.includes(extra.id));
  const optionGroups=product.optionGroups||[];
  const selectedOptions=optionGroups.flatMap(group=>group.options.filter(option=>selectedOptionIds.includes(option.id)).map(option=>({
   ...option,groupId:group.id,kind:group.kind,groupNameEn:group.nameEn,groupNameAr:group.nameAr,
  })));
- const totalPrice=Number(product.price)+selectedAddons.reduce((sum,addon)=>sum+Number(addon.price),0)+selectedOptions.reduce((sum,option)=>sum+Number(option.price),0);
+ const totalPrice=Number(product.price)+selectedAddons.reduce((sum,addon)=>sum+Number(addon.price),0)+selectedExtras.reduce((sum,extra)=>sum+Number(extra.price),0)+selectedOptions.reduce((sum,option)=>sum+Number(option.price),0);
  const mealCustomization=product.features?.mealCustomization||{};
  const favorite=favoriteIds?.includes(product.id);
  const requiredOptionsSelected=optionGroups.every(group=>{
@@ -408,9 +410,24 @@ function ProductDetails({add,favoriteIds,toggleFavorite}){
     <span className="addon-choice__copy"><strong dir="auto">{addon.name}</strong>{addon.description&&<small dir="auto">{addon.description}</small>}</span>
     <span className="addon-choice__price" dir="auto">+{money(addon.price)}</span>
    </label>)}</fieldset>}
+   {!!availableExtras.length&&<section className="product-extras" aria-labelledby="product-extras-title">
+    <div className="section-heading"><h2 id="product-extras-title">{t("extras.title")}</h2>{selectedExtras.length>0&&<button className="text-button" type="button" onClick={()=>setSelectedExtraIds([])}>{t("extras.clearSelection")}</button>}</div>
+    {[...new Set(availableExtras.map(extra=>`${extra.categoryNameEn}\u0000${extra.categoryNameAr}`))].map(categoryKey=>{
+     const [categoryEn,categoryAr]=categoryKey.split("\u0000");
+     const categoryExtras=availableExtras.filter(extra=>extra.categoryNameEn===categoryEn&&extra.categoryNameAr===categoryAr);
+     return <fieldset className="addon-choice-group extras-choice-group" key={categoryKey}><legend>{i18n.resolvedLanguage==="ar"?categoryAr:categoryEn}</legend>
+      {categoryExtras.map(extra=><label className="addon-choice extras-choice" key={extra.id}>
+       <input type="checkbox" checked={selectedExtraIds.includes(extra.id)} onChange={event=>setSelectedExtraIds(ids=>event.target.checked?[...ids,extra.id]:ids.filter(id=>id!==extra.id))}/>
+       {extra.imageUrl&&<ProductImage src={extra.imageUrl} alt="" className="addon-choice__image" width={100} height={100}/>}
+       <span className="addon-choice__copy"><strong dir="auto">{i18n.resolvedLanguage==="ar"?extra.nameAr:extra.nameEn}</strong>{(i18n.resolvedLanguage==="ar"?extra.descriptionAr:extra.descriptionEn)&&<small dir="auto">{i18n.resolvedLanguage==="ar"?extra.descriptionAr:extra.descriptionEn}</small>}</span>
+       <span className="addon-choice__price" dir="auto">+{money(extra.price)}</span>
+      </label>)}
+     </fieldset>;
+    })}
+   </section>}
    {mealCustomization.specialInstructionsEnabled&&<label className="product-customization-notes">{t("features.specialInstructions")}<textarea rows={3} maxLength={mealCustomization.specialInstructionsMaxLength||300} value={customizationNotes} onChange={event=>setCustomizationNotes(event.target.value)}/></label>}
    {!requiredOptionsSelected&&<p className="summary-note" role="status">{t("features.requiredOptionsMissing")}</p>}
-   <p className={productCanBeOrdered(product)?"availability":"availability availability--unavailable"}>{productCanBeOrdered(product)?t("products.available"):t("products.unavailable")}</p><button className="button button--primary" disabled={!productCanBeOrdered(product)||!requiredOptionsSelected} onClick={()=>add(product,selectedAddons,selectedOptions,customizationNotes)}><Plus size={17}/>{productCanBeOrdered(product)?t("products.addToCart"):t("products.outOfStock")}</button></div>
+   <p className={productCanBeOrdered(product)?"availability":"availability availability--unavailable"}>{productCanBeOrdered(product)?t("products.available"):t("products.unavailable")}</p><button className="button button--primary" disabled={!productCanBeOrdered(product)||!requiredOptionsSelected} onClick={()=>add(product,selectedAddons,selectedOptions,customizationNotes,selectedExtras)}><Plus size={17}/>{productCanBeOrdered(product)?t("products.addToCart"):t("products.outOfStock")}</button></div>
  </section>
  {!!reviews.length||reviewError?<section className="section product-reviews"><div className="section-heading"><div><p className="eyebrow">{t("features.customerReviews")}</p><h2>{t("features.reviewCount",{count:formatNumber(reviews.length)})}</h2></div>{averageRating>0&&<strong className="product-reviews__average"><Star size={17} fill="currentColor"/>{averageRating.toFixed(1)}</strong>}</div>
    {reviewError&&<p className="error" role="alert">{localizeApiError(reviewError,t)}</p>}
@@ -429,6 +446,7 @@ function Cart({cart,setCart,u}){
      <ProductImage src={p.imageUrl} className="cart-item__image" width={800} height={600}/>
      <div className="cart-item__details"><h2 dir="auto">{p.name}</h2><p dir="auto">{t("cart.priceEach",{price:money(p.price)})}</p>
       {!!p.addons?.length&&<><p className="cart-item__addons-title">{t("cart.selectedAddons")}</p><ul className="cart-item__addons">{p.addons.map(addon=><li key={addon.id} dir="auto"><span>{addon.name}</span><span>{money(addon.price)}</span></li>)}</ul></>}
+      {!!p.extras?.length&&<><p className="cart-item__addons-title">{t("extras.title")}</p><ul className="cart-item__addons">{p.extras.map(extra=><li key={extra.id} dir="auto"><span>{i18n.resolvedLanguage==="ar"?extra.nameAr:extra.nameEn}</span><span>{money(extra.price)}</span></li>)}</ul></>}
       {!!p.selectedOptions?.length&&<><p className="cart-item__addons-title">{t("features.selectedOptions")}</p><ul className="cart-item__addons">{p.selectedOptions.map(option=><li key={option.id} dir="auto"><span>{i18n.resolvedLanguage==="ar"?option.nameAr:option.nameEn}</span><span>{money(option.price)}</span></li>)}</ul></>}
       {p.customizationNotes&&<p className="cart-item__customization" dir="auto">{t("features.specialInstructions")}: {p.customizationNotes}</p>}
       <div className="quantity-control" aria-label={t("cart.quantityFor",{name:p.name})}><button className={p.quantity===1?"quantity-control__remove":""} type="button" aria-label={p.quantity===1?t("cart.removeItem",{name:p.name}):t("cart.decrease",{name:p.name})} onClick={()=>setCart(items=>p.quantity===1?items.filter(item=>cartLineKey(item)!==key):items.map(item=>cartLineKey(item)===key?{...item,quantity:item.quantity-1}:item))}>{p.quantity===1?<Trash2 size={15}/>:<Minus size={15}/>}</button><span dir="ltr" key={p.quantity}>{formatNumber(p.quantity)}</span><button type="button" aria-label={t("cart.increase",{name:p.name})} disabled={productQuantity>=productOrderLimit(p)} onClick={()=>setCart(items=>items.map(item=>cartLineKey(item)===key?{...item,quantity:item.quantity+1}:item))}><Plus size={15}/></button></div></div>
@@ -691,12 +709,13 @@ function Orders({cart,setCart,featureSettings}){
       let next=[...cart];
       for(const{item,product}of products){
         const selectedAddons=product.addons.filter(addon=>item.addonIds.includes(addon.id));
+        const selectedExtras=(product.extras||[]).filter(extra=>(item.extraIds||[]).includes(extra.id));
         const allOptions=product.optionGroups.flatMap(group=>group.options.map(option=>({...option,groupId:group.id,kind:group.kind,groupNameEn:group.nameEn,groupNameAr:group.nameAr})));
         const selectedOptions=allOptions.filter(option=>item.optionIds.includes(option.id));
-        if(selectedAddons.length!==item.addonIds.length||selectedOptions.length!==item.optionIds.length){setError({key:"features.reorderOptionsUnavailable"});return}
+        if(selectedAddons.length!==item.addonIds.length||selectedExtras.length!==(item.extraIds||[]).length||selectedOptions.length!==item.optionIds.length){setError({key:"features.reorderOptionsUnavailable"});return}
         const currentQuantity=next.filter(entry=>entry.id===product.id).reduce((sum,entry)=>sum+entry.quantity,0);
         if(currentQuantity+item.quantity>productOrderLimit(product)){setError({key:"features.reorderStockUnavailable",options:{name:product.name}});return}
-        next=mergeCartItem(next,product,selectedAddons,selectedOptions,item.customizationNotes||"",item.quantity);
+        next=mergeCartItem(next,product,selectedAddons,selectedOptions,item.customizationNotes||"",item.quantity,selectedExtras);
       }
       setCart(next);nav("/cart");
     }catch(e){setError(e.message)}
@@ -723,6 +742,7 @@ function Orders({cart,setCart,featureSettings}){
         {order.paymentMethod==="CARD"&&order.payment&&<p>{t("orders.paymentStatus")}: {t(`orders.paymentStatuses.${order.payment.status}`)}</p>}
         <ul>{order.items.map(item=><li key={item.id} dir="auto">{t("orders.lineItem",{quantity:formatNumber(item.quantity),name:item.product.name,price:money(item.lineTotal)})}
           {!!item.addons?.length&&<><span className="order-item-addons-title">{t("orders.addOns")}</span><ul className="order-item-addons">{item.addons.map(addon=><li key={addon.id} dir="auto">{addon.name} · {money(addon.price)}</li>)}</ul></>}
+          {!!item.extraSnapshots?.length&&<><span className="order-item-addons-title">{t("extras.title")}</span><ul className="order-item-addons">{item.extraSnapshots.map(extra=><li key={extra.id} dir="auto">{i18n.resolvedLanguage==="ar"?extra.nameAr:extra.nameEn} · {money(extra.price)}</li>)}</ul></>}
           {!!item.optionSnapshots?.length&&<><span className="order-item-addons-title">{t("features.selectedOptions")}</span><ul className="order-item-addons">{item.optionSnapshots.map(option=><li key={option.id} dir="auto">{i18n.resolvedLanguage==="ar"?option.optionNameAr:option.optionNameEn} · {money(option.price)}</li>)}</ul></>}
           {item.customizationNotes&&<p className="cart-item__customization" dir="auto">{t("features.specialInstructions")}: {item.customizationNotes}</p>}
         </li>)}</ul>
@@ -800,7 +820,7 @@ function Manage({u}){
   {loading?<p className="status-message" role="status">{t("workspace.loadingOrders")}</p>:!orders.length&&!error?<div className="empty-state"><ClipboardList size={24}/><h2>{t("workspace.emptyTitle")}</h2><p>{t("workspace.emptyDescription")}</p></div>:null}
   <div className="order-list">{orders.map(order=><article className="order-card order-card--manage" key={order.id}>
    <div className="order-card__header"><div><p className="eyebrow" dir="auto">{order.user.name}</p><h2 dir="ltr">{order.orderNumber}</h2></div><StatusBadge status={order.status}/></div>
-   <details><summary>{t("workspace.orderDetails")}</summary><p>{t("workspace.customer")}: <bdi dir="ltr">{order.user.email}</bdi></p><p>{t("workspace.deliveryArea")}: {order.deliveryZone?.name||order.address?.city||t("workspace.notAvailable")}</p><p>{t("workspace.delivery")}: {order.address?`${order.address.street}, ${order.address.city}`:t("workspace.notAvailable")}</p><p>{t("workspace.deliveryFee")}: {money(order.deliveryFee)}</p>{Number(order.discountAmount)>0&&<p>{t("workspace.discount")}{order.couponCode&&<span dir="ltr"> ({order.couponCode})</span>}: −{money(order.discountAmount)}</p>}<ul>{order.items.map(item=><li key={item.id} dir="auto">{t("orders.quantityName",{quantity:formatNumber(item.quantity),name:item.product.name})} · {money(item.lineTotal)}{!!item.addons?.length&&<><span className="order-item-addons-title">{t("orders.addOns")}</span><ul className="order-item-addons">{item.addons.map(addon=><li key={addon.id} dir="auto">{addon.name} · {money(addon.price)}</li>)}</ul></>}</li>)}</ul><p>{t("workspace.total")}: <bdi>{money(order.total)}</bdi></p></details>
+   <details><summary>{t("workspace.orderDetails")}</summary><p>{t("workspace.customer")}: <bdi dir="ltr">{order.user.email}</bdi></p><p>{t("workspace.deliveryArea")}: {order.deliveryZone?.name||order.address?.city||t("workspace.notAvailable")}</p><p>{t("workspace.delivery")}: {order.address?`${order.address.street}, ${order.address.city}`:t("workspace.notAvailable")}</p><p>{t("workspace.deliveryFee")}: {money(order.deliveryFee)}</p>{Number(order.discountAmount)>0&&<p>{t("workspace.discount")}{order.couponCode&&<span dir="ltr"> ({order.couponCode})</span>}: −{money(order.discountAmount)}</p>}<ul>{order.items.map(item=><li key={item.id} dir="auto">{t("orders.quantityName",{quantity:formatNumber(item.quantity),name:item.product.name})} · {money(item.lineTotal)}{!!item.addons?.length&&<><span className="order-item-addons-title">{t("orders.addOns")}</span><ul className="order-item-addons">{item.addons.map(addon=><li key={addon.id} dir="auto">{addon.name} · {money(addon.price)}</li>)}</ul></>}{!!item.extraSnapshots?.length&&<><span className="order-item-addons-title">{t("extras.title")}</span><ul className="order-item-addons">{item.extraSnapshots.map(extra=><li key={extra.id} dir="auto">{i18n.resolvedLanguage==="ar"?extra.nameAr:extra.nameEn} · {money(extra.price)}</li>)}</ul></>}</li>)}</ul><p>{t("workspace.total")}: <bdi>{money(order.total)}</bdi></p></details>
    <label className="status-select">{t("workspace.updateStatusLabel")}<select aria-label={t("workspace.updateStatus",{orderNumber:order.orderNumber})} disabled={!nextOrderStatuses[order.status]?.length||busy===order.id} value={order.status} onChange={event=>change(order.id,event.target.value)}><option value={order.status}>{localizedStatus(order.status,t)}</option>{(nextOrderStatuses[order.status]||[]).map(status=><option key={status} value={status}>{localizedStatus(status,t)}</option>)}</select></label>
   </article>)}</div>
  </section>

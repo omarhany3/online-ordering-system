@@ -67,6 +67,22 @@ test("add-on management requires administrator authorization",async()=>{
   assert.equal((await request(app).delete("/api/v1/addons/8f12450c-b269-4a2c-b44a-968caa1a22d1").set("Authorization",bearer(role))).status,403);
  }
 });
+test("Extra management requires administrator authorization",async()=>{
+ const extraId="8f12450c-b269-4a2c-b44a-968caa1a22d1";
+ const protectedRoutes=[
+  ["get","/api/v1/extras/all"],
+  ["post","/api/v1/extras"],
+  ["patch","/api/v1/extras/settings"],
+  ["patch",`/api/v1/extras/${extraId}`],
+  ["delete",`/api/v1/extras/${extraId}`],
+ ];
+ for(const[method,path]of protectedRoutes){
+  assert.equal((await request(app)[method](path)).status,401,`${method.toUpperCase()} ${path}`);
+  for(const role of ["CUSTOMER","STAFF"]){
+   assert.equal((await request(app)[method](path).set("Authorization",bearer(role))).status,403,`${role} ${method.toUpperCase()} ${path}`);
+  }
+ }
+});
 test("advanced feature management and customer tools enforce their roles",async()=>{
  const groupId="8f12450c-b269-4a2c-b44a-968caa1a22d1";
  const protectedRoutes=[
@@ -181,6 +197,27 @@ test("administrator can persist the global add-on availability setting",async()=
    .set("Authorization",bearer("ADMIN")).send({enabled:"yes"})).status,400);
  }finally{db.addonSettings.upsert=original}
 });
+test("administrator can persist the global Extras availability setting",async()=>{
+ const original=db.extraSettings.upsert;
+ const saved=[];
+ db.extraSettings.upsert=async({where,create,update})=>{
+  assert.equal(where.id,"global");
+  assert.equal(create.id,"global");
+  saved.push(update.enabled);
+  return {enabled:update.enabled};
+ };
+ try{
+  for(const enabled of [true,false]){
+   const response=await request(app).patch("/api/v1/extras/settings")
+    .set("Authorization",bearer("ADMIN")).send({enabled});
+   assert.equal(response.status,200,JSON.stringify(response.body));
+   assert.equal(response.body.enabled,enabled);
+  }
+  assert.deepEqual(saved,[true,false]);
+  assert.equal((await request(app).patch("/api/v1/extras/settings")
+   .set("Authorization",bearer("ADMIN")).send({enabled:"yes"})).status,400);
+ }finally{db.extraSettings.upsert=original}
+});
 test("add-on management defaults to disabled when no global setting exists",async()=>{
  const originalFindMany=db.addon.findMany,originalSettingsFindUnique=db.addonSettings.findUnique;
  db.addon.findMany=async()=>[];
@@ -216,6 +253,53 @@ test("administrator can create one add-on assigned to multiple products",async()
   assert.equal(createdData.productAssignments.create.length,2);
   assert.equal(response.body.addon.id,addonId);
   assert.equal(response.body.addon.productAssignments.length,2);
+ }finally{db.$transaction=original}
+});
+test("administrator can create an Extra assigned to multiple products",async()=>{
+ const productIds=["3b1f3297-f2d5-4c62-9aa4-b781c064ed42","d0c125c3-85b5-48ac-bbad-dce5e88f98de"];
+ const extraId="4d439f50-3a4c-4c3b-9bb4-2b9ec173dca1";
+ const original=db.$transaction;
+ let createdData;
+ const tx={
+  product:{findMany:async({where})=>where.id.in.map(id=>({id}))},
+  extra:{create:async({data})=>{
+   createdData=data;
+   return {id:extraId,...data,productAssignments:data.productAssignments.create.map(({productId})=>({productId})),categoryAssignments:[]};
+  }},
+ };
+ db.$transaction=async callback=>callback(tx);
+ try{
+  const response=await request(app).post("/api/v1/extras").set("Authorization",bearer("ADMIN")).send({
+   nameEn:"Ranch",nameAr:"رانش",descriptionEn:null,descriptionAr:null,
+   categoryNameEn:"Sauces",categoryNameAr:"صلصات",price:12.5,imageUrl:null,
+   scope:"SELECTED_PRODUCTS",active:true,available:true,
+   inventoryMode:"ALWAYS_AVAILABLE",stock:0,displayOrder:0,productIds,categoryIds:[],
+  });
+  assert.equal(response.status,201,JSON.stringify(response.body));
+  assert.equal(createdData.productAssignments.create.length,2);
+  assert.equal(response.body.extra.id,extraId);
+  assert.equal(response.body.extra.productAssignments.length,2);
+ }finally{db.$transaction=original}
+});
+test("changing an Extra to global scope clears previous product assignments",async()=>{
+ const extraId="4d439f50-3a4c-4c3b-9bb4-2b9ec173dca1";
+ const productId="3b1f3297-f2d5-4c62-9aa4-b781c064ed42";
+ const original=db.$transaction;
+ let updatedData;
+ const current={id:extraId,scope:"SELECTED_PRODUCTS",productAssignments:[{productId}],categoryAssignments:[]};
+ const tx={
+  extra:{
+   findUnique:async()=>current,
+   update:async({data})=>{updatedData=data;return {...current,...data,productAssignments:[],categoryAssignments:[]}},
+  },
+ };
+ db.$transaction=async callback=>callback(tx);
+ try{
+  const response=await request(app).patch(`/api/v1/extras/${extraId}`)
+   .set("Authorization",bearer("ADMIN")).send({scope:"ALL_PRODUCTS"});
+  assert.equal(response.status,200,JSON.stringify(response.body));
+  assert.deepEqual(updatedData.productAssignments,{deleteMany:{}});
+  assert.deepEqual(updatedData.categoryAssignments,{deleteMany:{}});
  }finally{db.$transaction=original}
 });
 test("order creation requires authentication",async()=>assert.equal((await request(app).post("/api/v1/orders").send({})).status,401));
@@ -311,7 +395,7 @@ test("most-ordered product listing uses aggregate order ranking and preserves it
 test("staff order listing validates status filters before database access",async()=>assert.equal((await request(app).get("/api/v1/orders?status=UNKNOWN").set("Authorization",bearer("STAFF"))).status,400));
 test("checkout rejects an empty cart before database access",async()=>assert.equal((await request(app).post("/api/v1/orders").set("Authorization",bearer("CUSTOMER")).send({items:[],address:{street:"10 Test Street",city:"Cairo"},paymentMethod:"CASH"})).status,400));
 test("order quote validates empty carts before database access",async()=>assert.equal((await request(app).post("/api/v1/orders/quote").send({items:[]})).status,400));
-test("order items reject client-supplied prices and duplicate add-on selections before database access",async()=>{
+test("order items reject client-supplied prices and duplicate add-on or Extra selections before database access",async()=>{
  const productId="8f12450c-b269-4a2c-b44a-968caa1a22d1";
  const addonIds=["37d0f9f0-d8d1-4a80-81eb-2c2cb75cd7e4","3d07c66e-3c72-43f3-a38e-d636035bc182"];
  const quote=items=>request(app).post("/api/v1/orders/quote").send({
@@ -320,6 +404,10 @@ test("order items reject client-supplied prices and duplicate add-on selections 
  assert.equal((await quote([{productId,quantity:1,price:0,addonIds:[]}])).status,400);
  assert.equal((await quote([{productId,quantity:1,addonIds:["not-a-uuid"]}])).status,400);
  assert.equal((await quote([{productId,quantity:1,addonIds:[addonIds[0],addonIds[0]]}])).status,400);
+ const extraId="50b5df55-6b26-49ca-a9a3-4f4a8f4a7c7d";
+ assert.equal((await quote([{productId,quantity:1,extraIds:[extraId],extraPrice:0}])).status,400);
+ assert.equal((await quote([{productId,quantity:1,extraIds:["not-a-uuid"]}])).status,400);
+ assert.equal((await quote([{productId,quantity:1,extraIds:[extraId,extraId]}])).status,400);
  const optionId="cff6f2e3-c55d-4952-92b4-9f1fb1238daf";
  assert.equal((await quote([{productId,quantity:1,optionIds:[optionId],optionPrice:0}])).status,400);
  assert.equal((await quote([{productId,quantity:1,optionIds:[optionId,optionId]}])).status,400);

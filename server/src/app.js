@@ -233,6 +233,42 @@ app.get("/api/v1/products/all",auth,roles("ADMIN","STAFF"),wrap(async(req,res)=>
  const products=await db.product.findMany({include:{category:true}});
  res.json({items:await addAvailableStock(products,true)});
 }));
+async function getApplicableExtras(product){
+ const settings=await db.extraSettings.findUnique({where:{id:"global"},select:{enabled:true}});
+ if(!settings?.enabled)return [];
+ const extras=await db.extra.findMany({
+  where:{active:true,available:true,OR:[
+   {scope:"ALL_PRODUCTS"},
+   {scope:"SELECTED_PRODUCTS",productAssignments:{some:{productId:product.id}}},
+   {scope:"SELECTED_CATEGORIES",categoryAssignments:{some:{categoryId:product.categoryId}}},
+  ]},
+  orderBy:[{categoryNameEn:"asc"},{displayOrder:"asc"},{nameEn:"asc"},{id:"asc"}],
+  select:{
+   id:true,nameEn:true,nameAr:true,descriptionEn:true,descriptionAr:true,
+   categoryNameEn:true,categoryNameAr:true,price:true,imageUrl:true,
+   inventoryMode:true,stock:true,displayOrder:true,
+  },
+ });
+ const trackedIds=extras.filter(extra=>extra.inventoryMode==="TRACK_STOCK").map(extra=>extra.id);
+ const reservations=trackedIds.length?await db.orderItemExtraSnapshot.groupBy({
+  by:["extraId"],
+  where:{extraId:{in:trackedIds},stockDeducted:false,orderItem:{order:{status:"PENDING"}}},
+  _sum:{quantity:true},
+ }):[];
+ const reservedByExtra=new Map(reservations.map(item=>[item.extraId,item._sum.quantity??0]));
+ return extras.flatMap(extra=>{
+  if(extra.inventoryMode!=="TRACK_STOCK")return [{...extra,availableStock:null}];
+  const availableStock=Math.max(0,extra.stock-(reservedByExtra.get(extra.id)??0));
+  return availableStock>0?[{...extra,availableStock}]:[];
+ });
+}
+app.get("/api/v1/extras",wrap(async(req,res)=>{
+ const productId=z.string().uuid().parse(req.query.productId);
+ const product=await db.product.findFirst({where:{id:productId,available:true},select:{id:true,categoryId:true}});
+ if(!product)return res.status(404).json({message:"Product not found"});
+ const settings=await db.extraSettings.findUnique({where:{id:"global"},select:{enabled:true}});
+ res.json({enabled:settings?.enabled??false,items:settings?.enabled?await getApplicableExtras(product):[]});
+}));
 app.get("/api/v1/products/:id",wrap(async(req,res)=>{
  const id=z.string().uuid().parse(req.params.id);
  const product=await db.product.findFirst({where:{id,available:true},include:{category:true}});
@@ -244,6 +280,7 @@ app.get("/api/v1/products/:id",wrap(async(req,res)=>{
   orderBy:[{name:"asc"},{id:"asc"}],
   select:{id:true,name:true,description:true,price:true,imageUrl:true},
  }):[];
+ const extras=await getApplicableExtras(product);
  const features=await db.featureSetting.findMany({
   where:{key:{in:["product_variants","meal_customization"]}},
   select:{key:true,enabled:true,config:true},
@@ -259,7 +296,7 @@ app.get("/api/v1/products/:id",wrap(async(req,res)=>{
   orderBy:[{displayOrder:"asc"},{createdAt:"asc"}],
  }):[];
  const customizationFeature=features.find(feature=>feature.key==="meal_customization");
- res.json({product:{...productWithStock,addons,optionGroups},features:{
+ res.json({product:{...productWithStock,addons,extras,optionGroups},features:{
   productVariants:features.some(feature=>feature.key==="product_variants"&&feature.enabled),
   mealCustomization:customizationFeature?.enabled?customizationFeature.config:{},
  }});
@@ -438,6 +475,160 @@ app.delete("/api/v1/addons/:id",auth,roles("ADMIN"),wrap(async(req,res)=>{
  if(!result.count)return res.status(404).json({message:"Record not found"});
  res.json({message:"Add-on deleted"});
 }));
+const extraFields={
+ nameEn:z.string().trim().min(2).max(120),
+ nameAr:z.string().trim().min(2).max(120),
+ descriptionEn:z.string().trim().max(2000).nullable().optional(),
+ descriptionAr:z.string().trim().max(2000).nullable().optional(),
+ categoryNameEn:z.string().trim().min(2).max(80),
+ categoryNameAr:z.string().trim().min(2).max(80),
+ price:nonnegativeMoney,
+ imageUrl:z.string().url().max(2048).nullable().optional(),
+ scope:z.enum(["ALL_PRODUCTS","SELECTED_PRODUCTS","SELECTED_CATEGORIES"]),
+ active:z.boolean().default(true),
+ available:z.boolean().default(true),
+ inventoryMode:z.enum(["TRACK_STOCK","ALWAYS_AVAILABLE"]).default("ALWAYS_AVAILABLE"),
+ stock:z.coerce.number().int().min(0).max(2147483647).default(0),
+ displayOrder:z.number().int().min(0).max(10000).default(0),
+ productIds:z.array(z.string().uuid().transform(id=>id.toLowerCase())).max(500).default([]),
+ categoryIds:z.array(z.string().uuid().transform(id=>id.toLowerCase())).max(500).default([]),
+};
+const extraCreate=z.object(extraFields).strict().superRefine((data,context)=>{
+ if(new Set(data.productIds).size!==data.productIds.length)context.addIssue({code:"custom",path:["productIds"],message:"A product can only be selected once."});
+ if(new Set(data.categoryIds).size!==data.categoryIds.length)context.addIssue({code:"custom",path:["categoryIds"],message:"A category can only be selected once."});
+ if(data.scope==="ALL_PRODUCTS"&&(data.productIds.length||data.categoryIds.length))context.addIssue({code:"custom",path:["scope"],message:"Assignments are not used for Extras available to all products."});
+ if(data.scope==="SELECTED_PRODUCTS"&&(!data.productIds.length||data.categoryIds.length))context.addIssue({code:"custom",path:["productIds"],message:"Select at least one product for a product-specific Extra."});
+ if(data.scope==="SELECTED_CATEGORIES"&&(!data.categoryIds.length||data.productIds.length))context.addIssue({code:"custom",path:["categoryIds"],message:"Select at least one category for a category-specific Extra."});
+ if(data.inventoryMode==="ALWAYS_AVAILABLE"&&data.stock!==0)context.addIssue({code:"custom",path:["stock"],message:"Stock quantity requires tracked inventory."});
+});
+const extraUpdate=z.object({
+ nameEn:extraFields.nameEn.optional(),
+ nameAr:extraFields.nameAr.optional(),
+ descriptionEn:extraFields.descriptionEn,
+ descriptionAr:extraFields.descriptionAr,
+ categoryNameEn:extraFields.categoryNameEn.optional(),
+ categoryNameAr:extraFields.categoryNameAr.optional(),
+ price:extraFields.price.optional(),
+ imageUrl:extraFields.imageUrl,
+ scope:extraFields.scope.optional(),
+ active:z.boolean().optional(),
+ available:z.boolean().optional(),
+ inventoryMode:extraFields.inventoryMode.optional(),
+ stock:extraFields.stock.optional(),
+ displayOrder:extraFields.displayOrder.optional(),
+ productIds:extraFields.productIds.optional(),
+ categoryIds:extraFields.categoryIds.optional(),
+}).strict().refine(data=>Object.keys(data).length>0,"Provide at least one field").superRefine((data,context)=>{
+ if(data.productIds&&new Set(data.productIds).size!==data.productIds.length)context.addIssue({code:"custom",path:["productIds"],message:"A product can only be selected once."});
+ if(data.categoryIds&&new Set(data.categoryIds).size!==data.categoryIds.length)context.addIssue({code:"custom",path:["categoryIds"],message:"A category can only be selected once."});
+ if(data.inventoryMode==="ALWAYS_AVAILABLE"&&data.stock!==undefined&&data.stock!==0)context.addIssue({code:"custom",path:["stock"],message:"Stock quantity requires tracked inventory."});
+});
+const extraInclude={
+ productAssignments:{include:{product:{select:{id:true,name:true,available:true}}}},
+ categoryAssignments:{include:{category:{select:{id:true,name:true}}}},
+};
+const extraFeatureInput=z.object({enabled:z.boolean()}).strict();
+app.get("/api/v1/extras/all",auth,roles("ADMIN"),wrap(async(req,res)=>{
+ const [items,settings,products,categories]=await Promise.all([
+  db.extra.findMany({include:extraInclude,orderBy:[{categoryNameEn:"asc"},{displayOrder:"asc"},{createdAt:"desc"}]}),
+  db.extraSettings.findUnique({where:{id:"global"},select:{enabled:true}}),
+  db.product.findMany({select:{id:true,name:true,available:true},orderBy:{name:"asc"}}),
+  db.category.findMany({select:{id:true,name:true},orderBy:{name:"asc"}}),
+ ]);
+ res.json({items,enabled:settings?.enabled??false,products,categories});
+}));
+app.patch("/api/v1/extras/settings",auth,roles("ADMIN"),wrap(async(req,res)=>{
+ const {enabled}=extraFeatureInput.parse(req.body);
+ const settings=await db.extraSettings.upsert({
+  where:{id:"global"},create:{id:"global",enabled},update:{enabled},
+ });
+ res.json({enabled:settings.enabled});
+}));
+async function validateExtraAssignments(tx,data){
+ if(data.scope==="ALL_PRODUCTS")return !data.productIds.length&&!data.categoryIds.length;
+ if(data.scope==="SELECTED_PRODUCTS"){
+  if(!data.productIds.length||data.categoryIds.length)return false;
+  const records=await tx.product.findMany({where:{id:{in:data.productIds}},select:{id:true}});
+  return records.length===data.productIds.length;
+ }
+ if(!data.categoryIds.length||data.productIds.length)return false;
+ const records=await tx.category.findMany({where:{id:{in:data.categoryIds}},select:{id:true}});
+ return records.length===data.categoryIds.length;
+}
+app.post("/api/v1/extras",auth,roles("ADMIN"),wrap(async(req,res)=>{
+ const data=extraCreate.parse(req.body);
+ const result=await db.$transaction(async tx=>{
+  if(!await validateExtraAssignments(tx,data))return {invalidAssignments:true};
+  const {productIds,categoryIds,...fields}=data;
+  return {extra:await tx.extra.create({data:{
+   ...fields,
+   descriptionEn:fields.descriptionEn||null,
+   descriptionAr:fields.descriptionAr||null,
+   imageUrl:fields.imageUrl||null,
+   ...(productIds.length?{productAssignments:{create:productIds.map(productId=>({productId}))}}:{}),
+   ...(categoryIds.length?{categoryAssignments:{create:categoryIds.map(categoryId=>({categoryId}))}}:{}),
+  },include:extraInclude})};
+ });
+ if(result.invalidAssignments)return res.status(400).json({message:"One or more selected products or categories do not match the Extra availability scope."});
+ res.status(201).json({extra:result.extra});
+}));
+app.patch("/api/v1/extras/:id",auth,roles("ADMIN"),wrap(async(req,res)=>{
+ const id=z.string().uuid().parse(req.params.id);
+ const data=extraUpdate.parse(req.body);
+ const result=await db.$transaction(async tx=>{
+  const current=await tx.extra.findUnique({where:{id},include:{productAssignments:{select:{productId:true}},categoryAssignments:{select:{categoryId:true}}}});
+  if(!current)return {notFound:true};
+  const scope=data.scope??current.scope;
+  const productIds=data.productIds??(scope==="SELECTED_PRODUCTS"&&scope===current.scope?current.productAssignments.map(item=>item.productId):[]);
+  const categoryIds=data.categoryIds??(scope==="SELECTED_CATEGORIES"&&scope===current.scope?current.categoryAssignments.map(item=>item.categoryId):[]);
+  const effective={scope,productIds,categoryIds};
+  if(!await validateExtraAssignments(tx,effective))return {invalidAssignments:true};
+  const inventoryMode=data.inventoryMode??current.inventoryMode;
+  const stock=data.stock??current.stock;
+  if(inventoryMode==="ALWAYS_AVAILABLE"&&data.stock!==undefined&&data.stock!==0)return {invalidStockMode:true};
+  if(inventoryMode==="TRACK_STOCK"&&(data.stock!==undefined||data.inventoryMode!==undefined)){
+   const pending=await tx.orderItemExtraSnapshot.aggregate({
+    where:{extraId:id,stockDeducted:false,orderItem:{order:{status:"PENDING"}}},
+    _sum:{quantity:true},
+   });
+   if(stock<(pending._sum.quantity??0))return {pendingStock:true};
+  }
+  const assignmentChanged=data.scope!==undefined||data.productIds!==undefined||data.categoryIds!==undefined;
+  const {productIds:ignoredProductIds,categoryIds:ignoredCategoryIds,...fields}=data;
+  const extra=await tx.extra.update({where:{id},data:{
+   ...fields,
+   ...(data.descriptionEn!==undefined?{descriptionEn:data.descriptionEn||null}:{}),
+   ...(data.descriptionAr!==undefined?{descriptionAr:data.descriptionAr||null}:{}),
+   ...(data.imageUrl!==undefined?{imageUrl:data.imageUrl||null}:{}),
+   ...(assignmentChanged?{
+    scope,
+    productAssignments:{deleteMany:{},...(productIds.length?{create:productIds.map(productId=>({productId}))}:{})},
+    categoryAssignments:{deleteMany:{},...(categoryIds.length?{create:categoryIds.map(categoryId=>({categoryId}))}:{})},
+   }:{}),
+  },include:extraInclude});
+  return {extra};
+ });
+ if(result.notFound)return res.status(404).json({message:"Record not found"});
+ if(result.invalidAssignments)return res.status(400).json({message:"One or more selected products or categories do not match the Extra availability scope."});
+ if(result.invalidStockMode)return res.status(400).json({message:"Stock quantity requires tracked inventory."});
+ if(result.pendingStock)return res.status(409).json({message:"Stock cannot be lower than pending order quantities."});
+ res.json({extra:result.extra});
+}));
+app.delete("/api/v1/extras/:id",auth,roles("ADMIN"),wrap(async(req,res)=>{
+ const id=z.string().uuid().parse(req.params.id);
+ const result=await db.$transaction(async tx=>{
+  const snapshots=await tx.orderItemExtraSnapshot.count({where:{extraId:id}});
+  if(snapshots){
+   const archived=await tx.extra.updateMany({where:{id},data:{active:false,available:false}});
+   return archived.count?{archived:true}:{notFound:true};
+  }
+  const deleted=await tx.extra.deleteMany({where:{id}});
+  return deleted.count?{deleted:true}:{notFound:true};
+ });
+ if(result.notFound)return res.status(404).json({message:"Record not found"});
+ if(result.archived)return res.json({archived:true,message:"Extra deactivated to preserve order history"});
+ res.sendStatus(204);
+}));
 app.post("/api/v1/orders/quote",optionalAuth,wrap(async(req,res)=>{
  if(Number(req.body?.loyaltyPoints)>0&&req.user?.role!=="CUSTOMER")return res.status(403).json({message:"Customer account required"});
  res.json({quote:await quote(req.body,req.user?.sub||null)});
@@ -465,7 +656,7 @@ app.post("/api/v1/orders/:id/paymob-intention",auth,roles("CUSTOMER"),wrap(async
  const data=z.object({phoneNumber:z.string().trim().min(7).max(32)}).strict().parse(req.body);
  res.json(await createPaymobIntention(req.user.sub,req.params.id,data.phoneNumber));
 }));
-app.get("/api/v1/orders/mine",auth,roles("CUSTOMER"),wrap(async(req,res)=>res.json({orders:await db.order.findMany({where:{userId:req.user.sub},include:{items:{include:{product:true,addons:true,optionSnapshots:true}},payment:{select:{method:true,status:true,amount:true}},address:true,deliveryZone:true,statusHistory:{select:{status:true,createdAt:true,isBaseline:true},orderBy:{createdAt:"asc"}}},orderBy:{createdAt:"desc"}})})));
+app.get("/api/v1/orders/mine",auth,roles("CUSTOMER"),wrap(async(req,res)=>res.json({orders:await db.order.findMany({where:{userId:req.user.sub},include:{items:{include:{product:true,addons:true,extraSnapshots:true,optionSnapshots:true}},payment:{select:{method:true,status:true,amount:true}},address:true,deliveryZone:true,statusHistory:{select:{status:true,createdAt:true,isBaseline:true},orderBy:{createdAt:"asc"}}},orderBy:{createdAt:"desc"}})})));
 const staffOrderQuery=z.object({
  page:z.coerce.number().int().min(1).max(1000000).default(1),
  limit:z.coerce.number().int().min(1).max(50).default(20),
@@ -475,7 +666,7 @@ app.get("/api/v1/orders",auth,roles("ADMIN","STAFF"),wrap(async(req,res)=>{
  const {page,limit,status}=staffOrderQuery.parse(req.query);
  const where=status?{status}:{};
  const [orders,total]=await Promise.all([
-  db.order.findMany({where,include:{user:{select:{name:true,email:true}},items:{include:{product:true,addons:true,optionSnapshots:true}},address:true,deliveryZone:true,statusHistory:{include:{actor:{select:{name:true,role:true}}},orderBy:{createdAt:"asc"}}},skip:(page-1)*limit,take:limit,orderBy:{createdAt:"desc"}}),
+  db.order.findMany({where,include:{user:{select:{name:true,email:true}},items:{include:{product:true,addons:true,extraSnapshots:true,optionSnapshots:true}},address:true,deliveryZone:true,statusHistory:{include:{actor:{select:{name:true,role:true}}},orderBy:{createdAt:"asc"}}},skip:(page-1)*limit,take:limit,orderBy:{createdAt:"desc"}}),
   db.order.count({where}),
  ]);
  res.json({orders,pagination:{page,limit,total,pages:Math.ceil(total/limit)}});

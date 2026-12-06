@@ -22,12 +22,16 @@ and deployment branch before publishing source changes.
 
 ## Readiness gate
 
-- The eight-migration chain has been applied to a dedicated local PostgreSQL
-  database and tested against synthetic legacy customer, product, inventory,
+- The original nine-migration chain has been applied to a dedicated local
+  PostgreSQL database and tested against synthetic legacy customer, product, inventory,
   order, and payment records. Those records remained intact; an order without
   prior history received one baseline status-history entry. Check the target
   environment's migration ledger before every deployment rather than assuming
   its current state.
+- Extras adds the forward-only migration
+  `server/prisma/migrations/20261206180100_separate_extras`. Apply it only after
+  verifying a current backup and testing the migration and Extras checkout on a
+  dedicated local database.
 - `server/.env` currently points to a non-loopback, non-test database. Do not
   run migrations or database tests with that URL; explicitly override both
   `TEST_DATABASE_URL` and `DATABASE_URL` with the dedicated local test URL.
