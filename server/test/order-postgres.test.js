@@ -25,6 +25,7 @@ if (!url) {
   const run = randomUUID();
   const products = [];
   const addons = [];
+  const extras = [];
   const coupons = [];
   const extraZones = [];
   const contactMessages = [];
@@ -32,7 +33,7 @@ if (!url) {
   const users = [];
   const extraCategories = [];
   const optionGroups = [];
-  let originalAddonSettings, originalLoyaltySetting;
+  let originalAddonSettings, originalExtraSettings, originalLoyaltySetting;
   let originalVariantSetting;
   let category, zone;
   let alice, bob, admin;
@@ -40,9 +41,11 @@ if (!url) {
 
   before(async () => {
     originalAddonSettings = await db.addonSettings.findUnique({where:{id:"global"}});
+    originalExtraSettings = await db.extraSettings.findUnique({where:{id:"global"}});
     originalLoyaltySetting = await db.featureSetting.findUnique({where:{key:"loyalty_points"}});
     originalVariantSetting = await db.featureSetting.findUnique({where:{key:"product_variants"}});
     await db.addonSettings.deleteMany({where:{id:"global"}});
+    await db.extraSettings.deleteMany({where:{id:"global"}});
     for (const role of ["CUSTOMER", "CUSTOMER", "ADMIN"]) {
       users.push(await db.user.create({data:{
         role, name:"Order test", email:`${randomUUID()}@example.test`, passwordHash:"unused",
@@ -80,6 +83,7 @@ if (!url) {
         await db.featureSetting.deleteMany({where:{key:"product_variants"}});
       }
       if (addons.length) await db.addon.deleteMany({where:{id:{in:addons}}});
+      if (extras.length) await db.extra.deleteMany({where:{id:{in:extras}}});
       if (coupons.length) await db.coupon.deleteMany({where:{id:{in:coupons}}});
       if (extraZones.length) await db.deliveryZone.deleteMany({where:{id:{in:extraZones}}});
       if (products.length) await db.product.deleteMany({where:{id:{in:products}}});
@@ -94,6 +98,15 @@ if (!url) {
         });
       } else {
         await db.addonSettings.deleteMany({where:{id:"global"}});
+      }
+      if (originalExtraSettings) {
+        await db.extraSettings.upsert({
+          where:{id:"global"},
+          create:originalExtraSettings,
+          update:{enabled:originalExtraSettings.enabled},
+        });
+      } else {
+        await db.extraSettings.deleteMany({where:{id:"global"}});
       }
     } finally {
       await db.$disconnect();
@@ -162,6 +175,22 @@ if (!url) {
     .set("Authorization", `Bearer ${sign(admin)}`);
   const setAddonFeatureEnabled = enabled => api.patch("/api/v1/addons/settings")
     .set("Authorization", `Bearer ${sign(admin)}`).send({enabled});
+  const createExtra = data => api.post("/api/v1/extras")
+    .set("Authorization",`Bearer ${sign(admin)}`)
+    .send({
+      nameEn:`Test Extra ${run}`,nameAr:`إضافة ${run}`,
+      descriptionEn:null,descriptionAr:null,
+      categoryNameEn:"Sauces",categoryNameAr:"صلصات",
+      price:"7.50",imageUrl:null,scope:"ALL_PRODUCTS",
+      active:true,available:true,inventoryMode:"ALWAYS_AVAILABLE",stock:0,displayOrder:0,
+      productIds:[],categoryIds:[],...data,
+    });
+  const editExtra = (id,data) => api.patch(`/api/v1/extras/${id}`)
+    .set("Authorization",`Bearer ${sign(admin)}`).send(data);
+  const deleteExtra = id => api.delete(`/api/v1/extras/${id}`)
+    .set("Authorization",`Bearer ${sign(admin)}`);
+  const setExtrasFeatureEnabled = enabled => api.patch("/api/v1/extras/settings")
+    .set("Authorization",`Bearer ${sign(admin)}`).send({enabled});
   const setFeatureEnabled = (key,enabled) => api.patch(`/api/v1/features/settings/${key}`)
     .set("Authorization",`Bearer ${sign(admin)}`).send({enabled});
   async function createCoupon({code=`TEST${randomUUID().replaceAll("-","").slice(0,12)}`,discountType="PERCENTAGE",discountValue=10,expiresAt=new Date(Date.now()+86400000),maxUses=null,active=true}={}) {
@@ -449,6 +478,120 @@ if (!url) {
     assert.equal(snapshot.addonId,null);
     assert.equal(snapshot.name,addon.name);
     assert.equal(Number(snapshot.price),18);
+  });
+
+  test("Extras are gated separately, globally available, database-priced, and historically snapshotted",async()=>{
+    const manager=await api.get("/api/v1/extras/all").set("Authorization",`Bearer ${sign(admin)}`);
+    assert.equal(manager.status,200,JSON.stringify(manager.body));
+    assert.equal(manager.body.enabled,false);
+
+    const p=await product(5);
+    const created=await createExtra({nameEn:`BBQ ${run}`,nameAr:`باربكيو ${run}`});
+    assert.equal(created.status,201,JSON.stringify(created.body));
+    const extra=created.body.extra;
+    extras.push(extra.id);
+    const details=async productId=>(await api.get(`/api/v1/products/${productId}`)).body.product.extras;
+    assert.ok(!(await details(p.id)).some(item=>item.id===extra.id));
+    const blocked=await buy(alice,[{...line(p),extraIds:[extra.id]}]);
+    assert.equal(blocked.status,409);
+    assert.equal(blocked.body.message,"Extras are currently unavailable.");
+
+    try {
+      const enabled=await setExtrasFeatureEnabled(true);
+      assert.equal(enabled.status,200,JSON.stringify(enabled.body));
+      assert.equal(enabled.body.enabled,true);
+      assert.ok((await details(p.id)).some(item=>item.id===extra.id));
+      const future=await product(5);
+      assert.ok((await details(future.id)).some(item=>item.id===extra.id));
+
+      const selected=[{...line(p),extraIds:[extra.id]}];
+      const quoteResponse=await quote(selected);
+      assert.equal(quoteResponse.status,200,JSON.stringify(quoteResponse.body));
+      assert.equal(Number(quoteResponse.body.quote.subtotal),107.65);
+      const placed=await buy(alice,selected);
+      assert.equal(placed.status,201,JSON.stringify(placed.body));
+      const item=placed.body.order.items[0];
+      assert.equal(Number(item.lineTotal),107.65);
+      assert.equal(item.extraSnapshots.length,1);
+      assert.equal(item.extraSnapshots[0].nameEn,extra.nameEn);
+      assert.equal(Number(item.extraSnapshots[0].price),7.5);
+
+      const edited=await editExtra(extra.id,{nameEn:`Changed ${run}`,price:"99.00"});
+      assert.equal(edited.status,200,JSON.stringify(edited.body));
+      let snapshot=await db.orderItemExtraSnapshot.findFirstOrThrow({where:{orderItemId:item.id}});
+      assert.equal(snapshot.nameEn,extra.nameEn);
+      assert.equal(Number(snapshot.price),7.5);
+      const deleted=await deleteExtra(extra.id);
+      assert.equal(deleted.status,200,JSON.stringify(deleted.body));
+      assert.equal(deleted.body.archived,true);
+      snapshot=await db.orderItemExtraSnapshot.findFirstOrThrow({where:{orderItemId:item.id}});
+      assert.equal(snapshot.nameEn,extra.nameEn);
+      assert.equal(Number(snapshot.price),7.5);
+
+      const disabled=await setExtrasFeatureEnabled(false);
+      assert.equal(disabled.status,200,JSON.stringify(disabled.body));
+      assert.equal((await quote(selected)).body.message,"Extras are currently unavailable.");
+    } finally {
+      await setExtrasFeatureEnabled(false);
+    }
+  });
+
+  test("product and category Extra assignments are enforced for display and checkout",async()=>{
+    const enabled=await setExtrasFeatureEnabled(true);
+    assert.equal(enabled.status,200,JSON.stringify(enabled.body));
+    try {
+      const selected=await product(5);
+      const unassigned=await product(5);
+      const otherCategory=await db.category.create({data:{name:`Other ${run}`,slug:`other-${run}`}});
+      extraCategories.push(otherCategory.id);
+      const categoryProduct=await product(5,randomUUID(),true,"TRACK_STOCK","100.15","Category dish",otherCategory.id);
+      const productExtra=await createExtra({
+        nameEn:`Product only ${run}`,scope:"SELECTED_PRODUCTS",productIds:[selected.id],
+      });
+      const categoryExtra=await createExtra({
+        nameEn:`Category only ${run}`,scope:"SELECTED_CATEGORIES",productIds:[],categoryIds:[otherCategory.id],
+      });
+      assert.equal(productExtra.status,201,JSON.stringify(productExtra.body));
+      assert.equal(categoryExtra.status,201,JSON.stringify(categoryExtra.body));
+      extras.push(productExtra.body.extra.id,categoryExtra.body.extra.id);
+
+      const details=async productId=>(await api.get(`/api/v1/products/${productId}`)).body.product.extras;
+      assert.ok((await details(selected.id)).some(item=>item.id===productExtra.body.extra.id));
+      assert.ok(!(await details(unassigned.id)).some(item=>item.id===productExtra.body.extra.id));
+      assert.ok((await details(categoryProduct.id)).some(item=>item.id===categoryExtra.body.extra.id));
+      const rejected=await buy(alice,[{...line(unassigned),extraIds:[productExtra.body.extra.id]}]);
+      assert.equal(rejected.status,409);
+      assert.equal(rejected.body.message,"A selected Extra is not available for this product.");
+    } finally {
+      await setExtrasFeatureEnabled(false);
+    }
+  });
+
+  test("tracked Extra stock is reserved for pending orders, deducted on confirmation, and restored on cancellation",async()=>{
+    const enabled=await setExtrasFeatureEnabled(true);
+    assert.equal(enabled.status,200,JSON.stringify(enabled.body));
+    try {
+      const p=await product(5);
+      const created=await createExtra({nameEn:`Limited sauce ${run}`,inventoryMode:"TRACK_STOCK",stock:2});
+      assert.equal(created.status,201,JSON.stringify(created.body));
+      const extra=created.body.extra;
+      extras.push(extra.id);
+      const placed=await buy(alice,[{...line(p,2),extraIds:[extra.id]}]);
+      assert.equal(placed.status,201,JSON.stringify(placed.body));
+      assert.equal((await db.extra.findUniqueOrThrow({where:{id:extra.id}})).stock,2);
+      const unavailable=await quote([{...line(p),extraIds:[extra.id]}]);
+      assert.equal(unavailable.status,409);
+      assert.equal(unavailable.body.message,"An Extra has insufficient stock. Review your basket and try again.");
+
+      const confirmed=await change(admin,placed.body.order.id,"CONFIRMED");
+      assert.equal(confirmed.status,200,JSON.stringify(confirmed.body));
+      assert.equal((await db.extra.findUniqueOrThrow({where:{id:extra.id}})).stock,0);
+      const cancelled=await change(admin,placed.body.order.id,"CANCELLED");
+      assert.equal(cancelled.status,200,JSON.stringify(cancelled.body));
+      assert.equal((await db.extra.findUniqueOrThrow({where:{id:extra.id}})).stock,2);
+    } finally {
+      await setExtrasFeatureEnabled(false);
+    }
   });
 
   test("products without add-ons keep their original price and order behavior", async()=>{

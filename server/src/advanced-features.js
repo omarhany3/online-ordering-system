@@ -248,16 +248,17 @@ router.post("/orders/:id/reorder",auth,roles("CUSTOMER"),wrap(async(req,res)=>{
   const id=z.string().uuid().parse(req.params.id);
   const order=await db.order.findFirst({
     where:{id,userId:req.user.sub,status:{in:feature.config.eligibleStatuses}},
-    include:{items:{include:{product:true,addons:true,optionSnapshots:true}}},
+    include:{items:{include:{product:true,addons:true,extraSnapshots:true,optionSnapshots:true}}},
   });
   if(!order)return res.status(404).json({message:"Eligible order not found"});
   if(order.items.some(item=>!item.product.available))return res.status(409).json({message:"A product in this order is no longer available."});
-  if(order.items.some(item=>item.addons.some(addon=>!addon.addonId)||item.optionSnapshots.some(option=>!option.optionId))) {
+  if(order.items.some(item=>item.addons.some(addon=>!addon.addonId)||item.extraSnapshots.some(extra=>!extra.extraId)||item.optionSnapshots.some(option=>!option.optionId))) {
     return res.status(409).json({message:"A previous selection is no longer available to reorder."});
   }
   res.json({items:order.items.map(item=>({
     productId:item.productId,quantity:item.quantity,
     addonIds:item.addons.filter(addon=>addon.addonId).map(addon=>addon.addonId).sort(),
+    extraIds:item.extraSnapshots.filter(extra=>extra.extraId).map(extra=>extra.extraId).sort(),
     optionIds:item.optionSnapshots.filter(option=>option.optionId).map(option=>option.optionId).sort(),
     customizationNotes:item.customizationNotes||undefined,
   }))});

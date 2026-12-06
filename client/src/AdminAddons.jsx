@@ -3,12 +3,14 @@ import {useTranslation} from "react-i18next";
 import {Eye,EyeOff,Pencil,Plus,Trash2} from "lucide-react";
 import {api,money} from "./api";
 import ScrollReveal from "./ScrollReveal";
+import AdminExtras from "./AdminExtras";
 import {clearLocalizedValidity,localizeApiError,setLocalizedValidity} from "./translationUtils";
 
 const emptyAddon={name:"",description:"",price:"",imageUrl:"",availableForAll:true,productIds:[]};
 
 export default function AdminAddons({user}){
  const{t}=useTranslation();
+ const[activeSection,setActiveSection]=useState("addons");
  const[addons,setAddons]=useState([]),[products,setProducts]=useState([]);
  const[featureEnabled,setFeatureEnabled]=useState(false);
  const[form,setForm]=useState(emptyAddon),[editingId,setEditingId]=useState(null);
@@ -93,7 +95,12 @@ export default function AdminAddons({user}){
    :current.productIds.filter(id=>id!==productId)}));
  }
 
- return <div className="addon-admin-panel">
+ return <div className="addons-extras-page">
+  <div className="admin-menu-tabs" role="group" aria-label={t("addons.tabs")}>
+   <button className="admin-menu-tab" type="button" aria-pressed={activeSection==="addons"} onClick={()=>setActiveSection("addons")}>{t("addons.addonsTab")}</button>
+   <button className="admin-menu-tab" type="button" aria-pressed={activeSection==="extras"} onClick={()=>setActiveSection("extras")}>{t("extras.tabTitle")}</button>
+  </div>
+  {activeSection==="extras"?<AdminExtras user={user}/>:<div className="addon-admin-panel">
   <div className="page-heading"><p className="eyebrow">{t("addons.eyebrow")}</p><ScrollReveal as="h2">{t("addons.manageTitle")}</ScrollReveal><ScrollReveal as="p" delay={70}>{t("addons.description")}</ScrollReveal></div>
   {error&&<p className="error" role="alert">{localizeApiError(error,t)}</p>}
   {notice&&<p className="success-message" role="status">{t(`addons.${notice}`)}</p>}
@@ -140,5 +147,6 @@ export default function AdminAddons({user}){
    </div>
    <p className="summary-note">{t("addons.snapshotNote")}</p>
   </>}
+ </div>}
  </div>;
 }

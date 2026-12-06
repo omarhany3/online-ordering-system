@@ -35,6 +35,6 @@ jobs:
       - run: npm ci
       - run: npx prisma validate --schema server/prisma/schema.prisma
       - run: npm run db:generate -w server
-      - run: npx prisma db push --schema server/prisma/schema.prisma
+      - run: npm run db:deploy -w server
       - run: npm test -w server
       - run: npm run build -w client
