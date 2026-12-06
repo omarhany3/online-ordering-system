@@ -382,11 +382,16 @@ function ProductDetails({add,favoriteIds,toggleFavorite,reviewsEnabled}){
   const minimum=group.required?Math.max(1,group.minSelections):group.minSelections;
   return count>=minimum&&count<=group.maxSelections;
  });
+ const selectedVariant=optionGroups
+  .filter(group=>group.kind==="VARIANT")
+  .flatMap(group=>group.options)
+  .find(option=>selectedOptionIds.includes(option.id));
+ const detailImageUrl=selectedVariant?.imageUrl||product.imageUrl;
  const ratedReviews=reviews.filter(review=>review.rating!==null);
  const averageRating=ratedReviews.length?ratedReviews.reduce((sum,review)=>sum+review.rating,0)/ratedReviews.length:0;
  return <>
  <section className="section page-section product-detail">
-  <ScrollReveal as="div" className="product-detail__image"><ProductImage src={product.imageUrl} alt={product.name} width={1000} height={750} fetchPriority="high"/></ScrollReveal>
+  <ScrollReveal as="div" className="product-detail__image"><ProductImage src={detailImageUrl} alt={product.name} width={1000} height={750} fetchPriority="high"/></ScrollReveal>
   <div className="product-detail__content"><Link className="back-link" to="/menu"><ArrowLeft className="directional-icon" size={16}/>{t("products.backToMenu")}</Link>{toggleFavorite&&<button className={`favorite-toggle product-detail__favorite${favorite?" is-active":""}`} type="button" aria-pressed={favorite} onClick={()=>toggleFavorite(product.id)}>{<Heart size={17} fill={favorite?"currentColor":"none"}/>} {favorite?t("features.removeFavoriteShort"):t("features.addFavoriteShort")}</button>}<p className="eyebrow" dir="auto">{product.category?.name||t("products.fromKitchen")}</p><ScrollReveal as="h1" dir="auto">{product.name}</ScrollReveal><ScrollReveal as="p" className="product-detail__description" dir="auto" delay={70}>{product.description||t("products.freshDescription")}</ScrollReveal><p className="product-detail__price" dir="auto">{t("products.totalPrice")}: {money(totalPrice)}</p>
    {!!optionGroups.length&&<div className="product-option-groups">{optionGroups.map(group=>{
     const groupTitle=i18n.resolvedLanguage==="ar"?group.nameAr:group.nameEn;
