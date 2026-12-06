@@ -42,7 +42,14 @@ test("cash and card order creation both require a phone number before database a
 test("staff orders requires authentication",async()=>assert.equal((await request(app).get("/api/v1/orders")).status,401));
 test("admin dashboard requires authentication",async()=>assert.equal((await request(app).get("/api/v1/dashboard/summary")).status,401));
 test("notifications requires authentication",async()=>assert.equal((await request(app).get("/api/v1/notifications")).status,401));
-test("product admin route requires authentication",async()=>assert.equal((await request(app).post("/api/v1/products").send({})).status,401));
+test("product admin routes require authentication",async()=>{
+ assert.equal((await request(app).post("/api/v1/products").send({})).status,401);
+ assert.equal((await request(app).delete("/api/v1/products/8f12450c-b269-4a2c-b44a-968caa1a22d1")).status,401);
+ for(const role of ["CUSTOMER","STAFF"]){
+  assert.equal((await request(app).delete("/api/v1/products/8f12450c-b269-4a2c-b44a-968caa1a22d1")
+   .set("Authorization",bearer(role))).status,403);
+ }
+});
 test("category admin route requires authentication",async()=>assert.equal((await request(app).post("/api/v1/categories").send({})).status,401));
 test("delivery area and coupon admin routes require authentication",async()=>{
  assert.equal((await request(app).post("/api/v1/delivery-zones").send({})).status,401);

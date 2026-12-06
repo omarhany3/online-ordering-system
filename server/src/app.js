@@ -310,7 +310,23 @@ app.patch("/api/v1/products/:id",auth,roles("ADMIN"),wrap(async(req,res)=>{
  if(result.pendingStock)return res.status(409).json({message:"Stock cannot be lower than pending order quantities."});
  res.json({product:result.product});
 }));
-app.delete("/api/v1/products/:id",auth,roles("ADMIN"),wrap(async(req,res)=>{const id=z.string().uuid().parse(req.params.id);await db.product.update({where:{id},data:{available:false}});res.json({message:"Product disabled"})}));
+app.delete("/api/v1/products/:id",auth,roles("ADMIN"),wrap(async(req,res)=>{
+ const id=z.string().uuid().parse(req.params.id);
+ const result=await db.$transaction(async tx=>{
+  const [product]=await tx.$queryRaw`SELECT "id" FROM "Product" WHERE "id" = ${id} FOR UPDATE`;
+  if(!product)return {notFound:true};
+  const existingOrderItem=await tx.orderItem.findFirst({where:{productId:id},select:{id:true}});
+  if(existingOrderItem){
+   await tx.product.update({where:{id},data:{available:false}});
+   return {archived:true};
+  }
+  await tx.product.delete({where:{id}});
+  return {deleted:true};
+ });
+ if(result.notFound)return res.status(404).json({message:"Record not found"});
+ if(result.archived)return res.json({archived:true,message:"Product hidden to preserve order history"});
+ res.sendStatus(204);
+}));
 const addonFields={
  name:z.string().trim().min(2).max(120),
  description:z.string().trim().max(2000).optional(),

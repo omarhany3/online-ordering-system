@@ -240,6 +240,28 @@ if (!url) {
     assert.deepEqual(mostOrdered.body.items.slice(0, 3).map(item => item.id), [popular.id, middle.id, cheapest.id]);
   });
 
+  test("admins can permanently delete products without orders", async()=>{
+    const p=await product(5);
+    const response=await api.delete(`/api/v1/products/${p.id}`)
+      .set("Authorization",`Bearer ${sign(admin)}`);
+    assert.equal(response.status,204,JSON.stringify(response.body));
+    assert.equal(await db.product.findUnique({where:{id:p.id}}),null);
+  });
+
+  test("products with order history are hidden instead of deleted", async()=>{
+    const p=await product(5);
+    const placed=await buy(alice,[line(p)]);
+    assert.equal(placed.status,201,JSON.stringify(placed.body));
+    const response=await api.delete(`/api/v1/products/${p.id}`)
+      .set("Authorization",`Bearer ${sign(admin)}`);
+    assert.equal(response.status,200,JSON.stringify(response.body));
+    assert.equal(response.body.archived,true);
+    const archived=await db.product.findUniqueOrThrow({where:{id:p.id}});
+    assert.equal(archived.available,false);
+    assert.equal(await db.orderItem.count({where:{productId:p.id}}),1);
+    assert.ok(await db.order.findUnique({where:{id:placed.body.order.id}}));
+  });
+
   test("administrators create global add-ons that also appear on products created later", async()=>{
     const response=await createAddon({
       name:`Global extra ${run}`,price:"25.00",availableForAll:true,productIds:[],
