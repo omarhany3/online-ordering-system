@@ -594,6 +594,49 @@ if (!url) {
     }
   });
 
+  test("tracked Add-on stock is reserved, deducted on confirmation, and restored on cancellation",async()=>{
+    await setAddonFeatureEnabled(true);
+    try{
+      const p=await product(5);
+      const created=await createAddon({
+        name:`Limited cheese ${run}`,price:10,availableForAll:true,productIds:[],
+        inventoryMode:"TRACK_STOCK",stock:2,
+      });
+      assert.equal(created.status,201,JSON.stringify(created.body));
+      const addon=created.body.addon;
+      addons.push(addon.id);
+
+      const placed=await buy(alice,[{...line(p,2),addonIds:[addon.id]}]);
+      assert.equal(placed.status,201,JSON.stringify(placed.body));
+      let snapshot=await db.orderItemAddon.findFirstOrThrow({
+        where:{orderItemId:placed.body.order.items[0].id},
+      });
+      assert.equal(snapshot.quantity,2);
+      assert.equal(snapshot.stockDeducted,false);
+      assert.equal((await db.addon.findUniqueOrThrow({where:{id:addon.id}})).stock,2);
+      const details=await api.get(`/api/v1/products/${p.id}`);
+      assert.ok(!details.body.product.addons.some(item=>item.id===addon.id));
+      const unavailable=await quote([{...line(p),addonIds:[addon.id]}]);
+      assert.equal(unavailable.status,409);
+      assert.equal(unavailable.body.message,"An add-on has insufficient stock. Review your basket and try again.");
+      assert.equal((await editAddon(addon.id,{stock:1})).status,409);
+
+      const confirmed=await change(admin,placed.body.order.id,"CONFIRMED");
+      assert.equal(confirmed.status,200,JSON.stringify(confirmed.body));
+      assert.equal((await db.addon.findUniqueOrThrow({where:{id:addon.id}})).stock,0);
+      snapshot=await db.orderItemAddon.findFirstOrThrow({where:{id:snapshot.id}});
+      assert.equal(snapshot.stockDeducted,true);
+
+      const cancelled=await change(admin,placed.body.order.id,"CANCELLED");
+      assert.equal(cancelled.status,200,JSON.stringify(cancelled.body));
+      assert.equal((await db.addon.findUniqueOrThrow({where:{id:addon.id}})).stock,2);
+      snapshot=await db.orderItemAddon.findFirstOrThrow({where:{id:snapshot.id}});
+      assert.equal(snapshot.stockDeducted,false);
+    }finally{
+      await setAddonFeatureEnabled(false);
+    }
+  });
+
   test("products without add-ons keep their original price and order behavior", async()=>{
     const p=await product(2);
     const response=await buy(alice,[line(p)]);

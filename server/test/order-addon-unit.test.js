@@ -10,21 +10,22 @@ const addonAId="4d439f50-3a4c-4c3b-9bb4-2b9ec173dca1";
 const addonBId="ea19f1b6-e8a9-4496-a8f2-27d7bb1f4bd1";
 const product={id:productId,available:true,stock:5,inventoryMode:"TRACK_STOCK",price:new Prisma.Decimal("100.15")};
 const addons=[
- {id:addonAId,name:"Extra Cheese",price:new Prisma.Decimal("25.00"),availableForAll:true,active:true},
- {id:addonBId,name:"BBQ Sauce",price:new Prisma.Decimal("15.00"),availableForAll:true,active:true},
+ {id:addonAId,name:"Extra Cheese",price:new Prisma.Decimal("25.00"),availableForAll:true,active:true,inventoryMode:"ALWAYS_AVAILABLE",stock:0},
+ {id:addonBId,name:"BBQ Sauce",price:new Prisma.Decimal("15.00"),availableForAll:true,active:true,inventoryMode:"ALWAYS_AVAILABLE",stock:0},
 ];
 const zone={
  id:zoneId,name:"Test area",active:true,threshold:new Prisma.Decimal("500.00"),
  feeBelowThreshold:new Prisma.Decimal("25.00"),feeAtOrAboveThreshold:new Prisma.Decimal("0.00"),
 };
 
-function mockTransaction(t,{selectedAddons=addons,stock=product.stock,addonFeatureEnabled=true,selectedOptionGroups=[],enabledFeatures={}}={}){
+function mockTransaction(t,{selectedAddons=addons,stock=product.stock,addonFeatureEnabled=true,selectedOptionGroups=[],enabledFeatures={},reservedAddonQuantities={}}={}){
  const currentProduct={...product,stock};
  const captured={};
  const tx={
   product:{findMany:async()=>[currentProduct]},
   addon:{findMany:async({where})=>selectedAddons.filter(addon=>where.id.in.includes(addon.id))},
   addonSettings:{findUnique:async()=>({enabled:addonFeatureEnabled})},
+  orderItemAddon:{groupBy:async()=>Object.entries(reservedAddonQuantities).map(([addonId,quantity])=>({addonId,_sum:{quantity}}))},
   productAddon:{findMany:async()=>[]},
   featureSetting:{findUnique:async({where})=>enabledFeatures[where.key]||null},
   productOptionGroup:{findMany:async()=>selectedOptionGroups},
@@ -81,11 +82,32 @@ test("checkout stores per-item snapshots and aggregates stock across different a
  assert.equal(items.length,2);
  assert.equal(items[0].lineTotal.toFixed(2),"250.30");
  assert.deepEqual(items[0].addons.create.map(addon=>[addon.name,addon.price.toFixed(2)]),[["Extra Cheese","25.00"]]);
+ assert.equal(items[0].addons.create[0].quantity,2);
  assert.equal(items[1].lineTotal.toFixed(2),"345.45");
  assert.deepEqual(items[1].addons.create.map(addon=>[addon.name,addon.price.toFixed(2)]),[["BBQ Sauce","15.00"]]);
  assert.equal(captured.orderData.subtotal.toFixed(2),"595.75");
  assert.equal(captured.orderData.payment.create.amount.toFixed(2),"595.75");
  assert.equal(result.order.id,"order-id");
+});
+
+test("tracked add-on stock includes pending reservations across different cart lines",async t=>{
+ mockTransaction(t,{
+  selectedAddons:[
+   {...addons[0],inventoryMode:"TRACK_STOCK",stock:4},
+   addons[1],
+  ],
+  reservedAddonQuantities:{[addonAId]:1},
+ });
+ await assert.rejects(
+  quote({
+   items:[
+    {productId,quantity:2,addonIds:[addonAId]},
+    {productId,quantity:2,addonIds:[addonAId,addonBId]},
+   ],
+   deliveryZoneId:zoneId,
+  }),
+  error=>error.status===409&&error.message==="An add-on has insufficient stock. Review your basket and try again.",
+ );
 });
 
 test("inactive add-ons cannot be quoted",async t=>{

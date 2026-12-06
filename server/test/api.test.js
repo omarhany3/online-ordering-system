@@ -251,8 +251,48 @@ test("administrator can create one add-on assigned to multiple products",async()
   assert.equal(response.status,201,JSON.stringify(response.body));
   assert.equal(createCount,1);
   assert.equal(createdData.productAssignments.create.length,2);
+   assert.equal(createdData.inventoryMode,"ALWAYS_AVAILABLE");
+   assert.equal(createdData.stock,0);
   assert.equal(response.body.addon.id,addonId);
   assert.equal(response.body.addon.productAssignments.length,2);
+ }finally{db.$transaction=original}
+});
+ test("add-on stock requires tracked inventory and a nonnegative integer",async()=>{
+  const original=db.$transaction;
+  let transactionCount=0;
+  db.$transaction=async()=>{transactionCount++;throw new Error("Invalid stock input must not reach the database")};
+  try{
+   const base={name:"Limited cheese",price:25,availableForAll:true,productIds:[]};
+   for(const stock of [-1,1.5]){
+    const response=await request(app).post("/api/v1/addons").set("Authorization",bearer("ADMIN"))
+     .send({...base,inventoryMode:"TRACK_STOCK",stock});
+    assert.equal(response.status,400);
+   }
+   const unlimited=await request(app).post("/api/v1/addons").set("Authorization",bearer("ADMIN"))
+    .send({...base,inventoryMode:"ALWAYS_AVAILABLE",stock:1});
+   assert.equal(unlimited.status,400);
+   assert.equal(transactionCount,0);
+  }finally{db.$transaction=original}
+ });
+test("partial add-on stock updates preserve the current inventory mode",async()=>{
+ const id="a9634cb7-72a3-4f90-b2d8-04ff5ff1c7ce";
+ const original=db.$transaction;
+ let updated;
+ const addon={id,availableForAll:true,inventoryMode:"TRACK_STOCK",stock:5,productAssignments:[]};
+ const tx={
+  $queryRaw:async()=>[{id}],
+  addon:{
+   findUnique:async()=>addon,
+   update:async({data})=>{updated=data;return {...addon,...data}},
+  },
+  orderItemAddon:{aggregate:async()=>({_sum:{quantity:2}})},
+ };
+ db.$transaction=async callback=>callback(tx);
+ try{
+  const response=await request(app).patch(`/api/v1/addons/${id}`).set("Authorization",bearer("ADMIN")).send({stock:5});
+  assert.equal(response.status,200,JSON.stringify(response.body));
+  assert.equal(updated.stock,5);
+  assert.equal(updated.inventoryMode,undefined);
  }finally{db.$transaction=original}
 });
 test("administrator can create an Extra assigned to multiple products",async()=>{

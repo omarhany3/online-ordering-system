@@ -20,8 +20,8 @@ For PowerShell, create the local environment file with `Copy-Item .env.example s
 then edit it to use the PostgreSQL credentials and unique random JWT secrets for
 your machine. Never commit the resulting file. `.env.example` uses placeholders.
 
-Frontend: http://localhost:5173
-Backend: http://localhost:5000
+Frontend: http://localhost:5173<br>
+Backend: http://localhost:5000<br>
 Health: http://localhost:5000/api/health
 
 The health endpoint confirms the API process is responding; it does not confirm
@@ -42,6 +42,11 @@ The forward-only migration
 catalog, assignments, inventory, and order snapshots. Apply pending migrations
 to the intended database before running the updated server; use a dedicated
 local test database when validating the migration and checkout behavior.
+
+Add-ons can optionally track stock; existing Add-ons remain unlimited by
+default. The forward-only migration
+`server/prisma/migrations/20261206190000_addon_inventory` adds stock fields and
+backfills historical Add-on snapshot quantities from their order items.
 
 ## Demo accounts
 All use password `Demo12345!`:

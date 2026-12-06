@@ -233,6 +233,27 @@ app.get("/api/v1/products/all",auth,roles("ADMIN","STAFF"),wrap(async(req,res)=>
  const products=await db.product.findMany({include:{category:true}});
  res.json({items:await addAvailableStock(products,true)});
 }));
+async function getApplicableAddons(productId){
+ const settings=await db.addonSettings.findUnique({where:{id:"global"},select:{enabled:true}});
+ if(!settings?.enabled)return [];
+ const addons=await db.addon.findMany({
+  where:{active:true,OR:[{availableForAll:true},{productAssignments:{some:{productId}}}]},
+  orderBy:[{name:"asc"},{id:"asc"}],
+  select:{id:true,name:true,description:true,price:true,imageUrl:true,inventoryMode:true,stock:true},
+ });
+ const trackedIds=addons.filter(addon=>addon.inventoryMode==="TRACK_STOCK").map(addon=>addon.id);
+ const reservations=trackedIds.length?await db.orderItemAddon.groupBy({
+  by:["addonId"],
+  where:{addonId:{in:trackedIds},stockDeducted:false,orderItem:{order:{status:"PENDING"}}},
+  _sum:{quantity:true},
+ }):[];
+ const reservedByAddon=new Map(reservations.map(item=>[item.addonId,item._sum.quantity??0]));
+ return addons.flatMap(addon=>{
+  if(addon.inventoryMode!=="TRACK_STOCK")return [{...addon,availableStock:null}];
+  const availableStock=Math.max(0,addon.stock-(reservedByAddon.get(addon.id)??0));
+  return availableStock>0?[{...addon,availableStock}]:[];
+ });
+}
 async function getApplicableExtras(product){
  const settings=await db.extraSettings.findUnique({where:{id:"global"},select:{enabled:true}});
  if(!settings?.enabled)return [];
@@ -274,12 +295,7 @@ app.get("/api/v1/products/:id",wrap(async(req,res)=>{
  const product=await db.product.findFirst({where:{id,available:true},include:{category:true}});
  if(!product)return res.status(404).json({message:"Product not found"});
  const [productWithStock]=await addAvailableStock([product]);
- const addonSettings=await db.addonSettings.findUnique({where:{id:"global"},select:{enabled:true}});
- const addons=addonSettings?.enabled?await db.addon.findMany({
-  where:{active:true,OR:[{availableForAll:true},{productAssignments:{some:{productId:id}}}]},
-  orderBy:[{name:"asc"},{id:"asc"}],
-  select:{id:true,name:true,description:true,price:true,imageUrl:true},
- }):[];
+ const addons=await getApplicableAddons(id);
  const extras=await getApplicableExtras(product);
  const features=await db.featureSetting.findMany({
   where:{key:{in:["product_variants","meal_customization"]}},
@@ -364,6 +380,8 @@ app.delete("/api/v1/products/:id",auth,roles("ADMIN"),wrap(async(req,res)=>{
  if(result.archived)return res.json({archived:true,message:"Product hidden to preserve order history"});
  res.sendStatus(204);
 }));
+const addonInventoryMode=z.enum(["TRACK_STOCK","ALWAYS_AVAILABLE"]);
+const addonStock=z.coerce.number().int().min(0).max(2147483647);
 const addonFields={
  name:z.string().trim().min(2).max(120),
  description:z.string().trim().max(2000).optional(),
@@ -372,11 +390,14 @@ const addonFields={
  availableForAll:z.boolean(),
  productIds:z.array(z.string().uuid().transform(id=>id.toLowerCase())).max(500).default([]),
  active:z.boolean().default(true),
+ inventoryMode:addonInventoryMode.default("ALWAYS_AVAILABLE"),
+ stock:addonStock.default(0),
 };
 const addonCreate=z.object(addonFields).strict().superRefine((data,context)=>{
  if(new Set(data.productIds).size!==data.productIds.length)context.addIssue({code:"custom",path:["productIds"],message:"A product can only be selected once."});
  if(data.availableForAll&&data.productIds.length)context.addIssue({code:"custom",path:["productIds"],message:"Product assignments are not used for add-ons available to all products."});
  if(!data.availableForAll&&!data.productIds.length)context.addIssue({code:"custom",path:["productIds"],message:"Select at least one product for a product-specific add-on."});
+ if(data.inventoryMode==="ALWAYS_AVAILABLE"&&data.stock!==0)context.addIssue({code:"custom",path:["stock"],message:"Stock quantity is only valid for tracked products"});
 });
 const addonUpdate=z.object({
  name:addonFields.name.optional(),
@@ -386,9 +407,12 @@ const addonUpdate=z.object({
  availableForAll:addonFields.availableForAll.optional(),
  productIds:z.array(z.string().uuid().transform(id=>id.toLowerCase())).max(500).optional(),
  active:z.boolean().optional(),
+ inventoryMode:addonInventoryMode.optional(),
+ stock:addonStock.optional(),
 }).strict().refine(data=>Object.keys(data).length>0,"Provide at least one field").superRefine((data,context)=>{
  if(data.productIds&&new Set(data.productIds).size!==data.productIds.length)context.addIssue({code:"custom",path:["productIds"],message:"A product can only be selected once."});
  if(data.availableForAll===true&&data.productIds?.length)context.addIssue({code:"custom",path:["productIds"],message:"Product assignments are not used for add-ons available to all products."});
+ if(data.inventoryMode==="ALWAYS_AVAILABLE"&&data.stock!==undefined&&data.stock!==0)context.addIssue({code:"custom",path:["stock"],message:"Stock quantity is only valid for tracked products"});
 });
 const addonInclude={productAssignments:{include:{product:{select:{id:true,name:true,available:true}}}}};
 const addonFeatureInput=z.object({enabled:z.boolean()}).strict();
@@ -433,6 +457,8 @@ app.patch("/api/v1/addons/:id",auth,roles("ADMIN"),wrap(async(req,res)=>{
  const id=z.string().uuid().parse(req.params.id);
  const data=addonUpdate.parse(req.body);
  const result=await db.$transaction(async tx=>{
+  const [locked]=await tx.$queryRaw`SELECT "id" FROM "Addon" WHERE "id" = ${id} FOR UPDATE`;
+  if(!locked)return {notFound:true};
   const current=await tx.addon.findUnique({where:{id},include:{productAssignments:{select:{productId:true}}}});
   if(!current)return {notFound:true};
   const availableForAll=data.availableForAll??current.availableForAll;
@@ -448,9 +474,20 @@ app.patch("/api/v1/addons/:id",auth,roles("ADMIN"),wrap(async(req,res)=>{
    const products=await tx.product.findMany({where:{id:{in:productIds}},select:{id:true}});
    if(products.length!==productIds.length)return {invalidProducts:true};
   }
+  const inventoryMode=data.inventoryMode??current.inventoryMode;
+  const stock=data.stock??current.stock;
+  if(inventoryMode==="ALWAYS_AVAILABLE"&&data.stock!==undefined&&data.stock!==0)return {invalidStockMode:true};
+  if(inventoryMode==="TRACK_STOCK"&&(data.stock!==undefined||data.inventoryMode!==undefined)){
+   const pending=await tx.orderItemAddon.aggregate({
+    where:{addonId:id,stockDeducted:false,orderItem:{order:{status:"PENDING"}}},
+    _sum:{quantity:true},
+   });
+   if(stock<(pending._sum.quantity??0))return {pendingStock:true};
+  }
   const {productIds:ignoredProductIds,...fields}=data;
   const updateData={
    ...fields,
+   ...(data.inventoryMode==="ALWAYS_AVAILABLE"&&data.stock===undefined?{stock:0}:{}),
    ...(data.description!==undefined?{description:data.description||null}:{}),
    ...(data.imageUrl!==undefined?{imageUrl:data.imageUrl||null}:{}),
    ...(assignmentChanged?{
@@ -467,6 +504,8 @@ app.patch("/api/v1/addons/:id",auth,roles("ADMIN"),wrap(async(req,res)=>{
  if(result.invalidScope)return res.status(400).json({message:"Product assignments are not used for add-ons available to all products."});
  if(result.missingProducts)return res.status(400).json({message:"Select at least one product for a product-specific add-on."});
  if(result.invalidProducts)return res.status(400).json({message:"One or more selected products do not exist."});
+ if(result.invalidStockMode)return res.status(400).json({message:"Stock quantity is only valid for tracked products"});
+ if(result.pendingStock)return res.status(409).json({message:"Stock cannot be lower than pending order quantities."});
  res.json({addon:result.addon});
 }));
 app.delete("/api/v1/addons/:id",auth,roles("ADMIN"),wrap(async(req,res)=>{
